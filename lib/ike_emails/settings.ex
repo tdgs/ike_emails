@@ -18,6 +18,7 @@ defmodule IkeEmails.Settings do
 
   require Logger
 
+  alias IkeEmails.Accounts
   alias IkeEmails.Accounts.Scope
   alias IkeEmails.Accounts.User
   alias IkeEmails.Elorus.Connection
@@ -226,7 +227,6 @@ defmodule IkeEmails.Settings do
   defdelegate set_bank_credentials(scope, attrs, password), to: BankAccount, as: :set
   defdelegate unseal_bank_credentials(scope, password), to: BankAccount, as: :unseal
   defdelegate clear_bank_credentials(scope), to: BankAccount, as: :clear
-  defdelegate reseal_bank_credentials(scope, old, new), to: BankAccount, as: :reseal
 
   defp present(value) when is_binary(value) do
     case String.trim(value) do
@@ -237,8 +237,11 @@ defmodule IkeEmails.Settings do
 
   defp present(_value), do: nil
 
-  defp check_password(%Scope{user: %User{} = user}, password) when is_binary(password) do
-    if User.valid_password?(user, password), do: :ok, else: {:error, :invalid_password}
+  # A lockout reads as a wrong password, as it does at the login: `:locked` already
+  # means that the Elorus key is not open
+  defp check_password(%Scope{user: %User{} = user}, password) do
+    with {:error, _reason} <- Accounts.check_password(user, password),
+         do: {:error, :invalid_password}
   end
 
   defp check_password(_scope, _password), do: {:error, :invalid_password}

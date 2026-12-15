@@ -70,17 +70,20 @@ defmodule IkeEmails.Settings.BankAccountTest do
     assert {:error, :invalid_iban} =
              Settings.set_bank_credentials(scope, %{attrs | "iban" => "x"}, password)
 
+    # One digit off the fixture: the checksum fails
+    assert {:error, :invalid_iban} =
+             Settings.set_bank_credentials(
+               scope,
+               %{attrs | "iban" => "GR1601101250000000012300696"},
+               password
+             )
+
     assert {:error, :invalid_credentials} = Settings.set_bank_credentials(scope, %{}, password)
     assert :ok = Settings.set_bank_credentials(scope, attrs, password)
     old = encrypted(scope)
     assert {:error, :invalid_password} = Settings.set_bank_credentials(scope, attrs, "invalid")
     assert {:error, :invalid_password} = Settings.unseal_bank_credentials(scope, "invalid")
     assert encrypted(scope) == old
-    assert :ok = Settings.reseal_bank_credentials(scope, password, "new password")
-    {sealed, salt} = encrypted(scope)
-    refute {sealed, salt} == old
-    assert {:ok, _} = SealedToken.unseal_bank(sealed, salt, "new password", scope.user.id)
-    assert {:error, :undecryptable} = Settings.unseal_bank_credentials(scope, password)
   end
 
   test "repeated incorrect app passwords are throttled", %{scope: scope} do
@@ -93,5 +96,18 @@ defmodule IkeEmails.Settings.BankAccountTest do
              Settings.set_bank_credentials(scope, bank_attrs(), valid_user_password())
 
     refute Settings.bank_configured?(scope)
+  end
+
+  test "the guesses through the Elorus form are counted too", %{scope: scope} do
+    for _ <- 1..10 do
+      assert {:error, :invalid_password} =
+               Settings.set_elorus_token(scope, "a-token-123", "wrong")
+    end
+
+    assert {:error, :invalid_password} =
+             Settings.set_elorus_token(scope, "a-token-123", valid_user_password())
+
+    assert {:error, :locked} =
+             Settings.set_bank_credentials(scope, bank_attrs(), valid_user_password())
   end
 end

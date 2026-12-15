@@ -56,7 +56,7 @@ defmodule IkeEmailsWeb.BankSync do
 
   def error(:invalid_password), do: "Incorrect application password. Please try again."
   def error(:locked), do: "Too many password attempts. Try again in 15 minutes."
-  def error(:invalid_iban), do: "Enter a Greek IBAN starting with GR followed by 25 digits."
+  def error(:invalid_iban), do: "Enter a valid Greek IBAN: GR followed by 25 digits."
   def error(:invalid_credentials), do: "Enter your Alpha Bank username and password."
   def error(:already_running), do: "Please wait for the current bank operation to finish."
 

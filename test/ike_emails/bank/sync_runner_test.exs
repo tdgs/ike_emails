@@ -1,6 +1,9 @@
 defmodule IkeEmails.Bank.SyncRunnerTest do
   use IkeEmails.DataCase, async: false
   import IkeEmails.Fixtures
+  import ExUnit.CaptureLog
+
+  @moduletag :capture_log
 
   alias IkeEmails.Bank.{SyncRunner, SyncStatus}
   alias IkeEmails.{BankDriverStub, Banking, Settings, Statements, Storage}
@@ -179,6 +182,15 @@ defmodule IkeEmails.Bank.SyncRunnerTest do
 
     assert %{"outcome" => "interrupted"} =
              run(scope, %{login: fn _ -> Process.exit(self(), :kill) end})
+
+    log =
+      capture_log(fn ->
+        assert %{"outcome" => "interrupted"} =
+                 run(scope, %{login: fn _ -> raise "from-the-bank-marker" end})
+      end)
+
+    assert log =~ "Bank sync crashed: error RuntimeError"
+    refute log =~ "from-the-bank-marker"
 
     assert %{"outcome" => "success"} = run(scope, script())
   end

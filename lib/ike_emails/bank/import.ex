@@ -3,14 +3,21 @@ defmodule IkeEmails.Bank.Import do
   Persist only verified rows, using the same scoped writes as the crawler API.
   The result is safe to store and show even when the bank stopped the crawl.
   """
+  require Logger
+
   alias IkeEmails.Bank.Sync
   alias IkeEmails.Banking
   alias IkeEmails.Statements
 
   def run(scope, credentials) do
     case Sync.crawl(credentials) do
-      {:ok, crawl} -> save(scope, crawl)
-      {:error, reason} -> %{"outcome" => "failed", "error" => error_code(reason)}
+      {:ok, crawl} ->
+        save(scope, crawl)
+
+      {:error, reason} ->
+        # The reasons hold nothing of the bank or of the credentials, see IkeEmails.Bank.Sync
+        Logger.warning("Bank sync failed: #{inspect(reason)}")
+        %{"outcome" => "failed", "error" => error_code(reason)}
     end
   end
 

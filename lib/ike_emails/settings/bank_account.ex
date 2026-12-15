@@ -2,7 +2,8 @@ defmodule IkeEmails.Settings.BankAccount do
   @moduledoc false
 
   import Ecto.Query
-  alias IkeEmails.Accounts.{LoginThrottle, Scope, User}
+  alias IkeEmails.Accounts
+  alias IkeEmails.Accounts.Scope
   alias IkeEmails.Bank.{Access, Credentials}
   alias IkeEmails.Repo
   alias IkeEmails.Settings.{SealedToken, UserSettings}
@@ -11,7 +12,7 @@ defmodule IkeEmails.Settings.BankAccount do
 
   def set(scope, attrs, password) do
     Access.change(scope, fn ->
-      with :ok <- authorize(scope, password),
+      with :ok <- Accounts.check_password(scope.user, password),
            {:ok, payload} <- encode(attrs) do
         store(scope, payload, password)
       end
@@ -20,7 +21,7 @@ defmodule IkeEmails.Settings.BankAccount do
 
   def unseal(scope, password) do
     with {sealed, salt} <- read(scope),
-         :ok <- authorize(scope, password),
+         :ok <- Accounts.check_password(scope.user, password),
          {:ok, payload} <- SealedToken.unseal_bank(sealed, salt, password, Scope.user_id(scope)) do
       case Jason.decode(payload) do
         {:ok, %{"username" => u, "password" => p, "iban" => i}}
@@ -36,20 +37,6 @@ defmodule IkeEmails.Settings.BankAccount do
     end
   end
 
-  def reseal(scope, old, new) do
-    Access.change(scope, fn ->
-      case read(scope) do
-        nil ->
-          :ok
-
-        {sealed, salt} ->
-          with {:ok, payload} <- SealedToken.unseal_bank(sealed, salt, old, Scope.user_id(scope)) do
-            store(scope, payload, new)
-          end
-      end
-    end)
-  end
-
   def clear(scope) do
     Access.change(scope, fn ->
       Repo.update_all(from(s in UserSettings, where: s.user_id == ^Scope.user_id(scope)),
@@ -58,20 +45,6 @@ defmodule IkeEmails.Settings.BankAccount do
 
       :ok
     end)
-  end
-
-  defp authorize(%Scope{user: user}, password) do
-    cond do
-      LoginThrottle.attempt(user.id) == :locked ->
-        {:error, :locked}
-
-      is_binary(password) and byte_size(password) <= 72 and User.valid_password?(user, password) ->
-        LoginThrottle.succeeded(user.id)
-        :ok
-
-      true ->
-        {:error, :invalid_password}
-    end
   end
 
   defp query(scope) do
@@ -108,7 +81,7 @@ defmodule IkeEmails.Settings.BankAccount do
     iban = iban |> String.replace(" ", "") |> String.upcase()
 
     cond do
-      not Regex.match?(~r/\AGR[0-9]{25}\z/, iban) ->
+      not valid_iban?(iban) ->
         {:error, :invalid_iban}
 
       String.trim(u) == "" or p == "" or String.contains?(u <> p, ["\r", "\n", <<0>>]) ->
@@ -120,4 +93,12 @@ defmodule IkeEmails.Settings.BankAccount do
   end
 
   defp encode(_), do: {:error, :invalid_credentials}
+
+  # The checksum of an IBAN: the digits, then GR as 1627 and the two check digits, mod 97
+  defp valid_iban?(iban) do
+    case Regex.run(~r/\AGR([0-9]{2})([0-9]{23})\z/, iban) do
+      [_, check, rest] -> rem(String.to_integer(rest <> "1627" <> check), 97) == 1
+      nil -> false
+    end
+  end
 end

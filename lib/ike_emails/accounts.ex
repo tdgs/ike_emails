@@ -8,9 +8,10 @@ defmodule IkeEmails.Accounts do
   alias IkeEmails.Accounts.User
   alias IkeEmails.Repo
 
-  # A future password change must call both Settings.reseal_elorus_token/3 and
-  # Settings.reseal_bank_credentials/3 in the same transaction. On a reset without
-  # the old password use clear_elorus_token/1 and clear_bank_credentials/1 instead.
+  # A future password change must call Settings.reseal_elorus_token/3 and seal the
+  # bank credentials again (there is no function for that yet) in the same transaction.
+  # On a reset without the old password use clear_elorus_token/1 and
+  # clear_bank_credentials/1 instead.
 
   @doc """
   Creates a user from an `email` and a `password` (at least 12 characters).
@@ -48,4 +49,24 @@ defmodule IkeEmails.Accounts do
   end
 
   def get_user_by_email_and_password(_email, _password), do: nil
+
+  @doc """
+  Checks the password of a user who is logged in, for the forms that ask for it again.
+  The guesses are counted with those of the login, see `IkeEmails.Accounts.LoginThrottle`.
+
+  Returns `:ok`, `{:error, :invalid_password}` or `{:error, :locked}`.
+  """
+  def check_password(%User{} = user, password) do
+    cond do
+      LoginThrottle.attempt(user.id) == :locked ->
+        {:error, :locked}
+
+      is_binary(password) and byte_size(password) <= 72 and User.valid_password?(user, password) ->
+        LoginThrottle.succeeded(user.id)
+        :ok
+
+      true ->
+        {:error, :invalid_password}
+    end
+  end
 end

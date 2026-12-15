@@ -5,6 +5,8 @@ defmodule IkeEmails.Bank.SyncRunner do
   """
   use GenServer, restart: :temporary
 
+  require Logger
+
   alias IkeEmails.Accounts
   alias IkeEmails.Accounts.Scope
   alias IkeEmails.Bank.{Access, Import, SyncStatus}
@@ -65,7 +67,11 @@ defmodule IkeEmails.Bank.SyncRunner do
             try do
               Import.run(scope, credentials)
             catch
-              _, _ -> interrupted()
+              kind, error ->
+                # Not the message or the stacktrace, which can hold what the bank sent
+                name = if is_exception(error), do: inspect(error.__struct__)
+                Logger.error("Bank sync crashed: #{kind} #{name}")
+                interrupted()
             end
           end)
 
