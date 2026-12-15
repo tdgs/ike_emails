@@ -4,6 +4,8 @@ defmodule IkeEmailsWeb.BankSyncLiveTest do
   import IkeEmails.Fixtures
   import ExUnit.CaptureLog
 
+  @moduletag :capture_log
+
   alias IkeEmails.Bank.SyncRunner
   alias IkeEmails.{BankDriverStub, Banking, Settings}
 
