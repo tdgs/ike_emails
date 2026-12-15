@@ -1,7 +1,6 @@
 defmodule IkeEmailsWeb.ReconciliationLive do
   @moduledoc """
-  The monthly routine: the transactions of a month, each with the invoices that
-  pay for it, and what is still missing.
+  Reconcile a month or browse all transactions with the same invoice and exemption actions.
   """
 
   use IkeEmailsWeb, :live_view
@@ -20,6 +19,7 @@ defmodule IkeEmailsWeb.ReconciliationLive do
   alias IkeEmails.Statements
   alias IkeEmailsWeb.BankSync
   alias IkeEmailsWeb.InvoiceUpload
+  alias IkeEmailsWeb.TransactionHistory
 
   @impl true
   def mount(_params, _session, socket) do
@@ -46,11 +46,25 @@ defmodule IkeEmailsWeb.ReconciliationLive do
   end
 
   @impl true
+  def handle_params(params, _uri, %{assigns: %{live_action: :transactions}} = socket) do
+    socket =
+      case params["attach"] do
+        nil -> open_transaction(socket, :index, %{})
+        id -> open_transaction(socket, :attach, %{"id" => id})
+      end
+
+    month =
+      if transaction = socket.assigns.transaction, do: Date.beginning_of_month(transaction.date)
+
+    {:noreply,
+     socket |> assign(page_title: "Transactions", month: month) |> TransactionHistory.init()}
+  end
+
   def handle_params(params, _uri, socket) do
     socket = open_transaction(socket, socket.assigns.live_action, params)
     month = month_from(socket.assigns.current_scope, params["month"], socket.assigns.transaction)
 
-    {:noreply, load_month(socket, month)}
+    {:noreply, socket |> assign(:page_title, "Reconciliation") |> load_month(month)}
   end
 
   defp open_transaction(socket, :attach, %{"id" => id}) do
@@ -103,6 +117,9 @@ defmodule IkeEmailsWeb.ReconciliationLive do
     |> stream(:transactions, transactions, reset: true)
   end
 
+  defp refresh(%{assigns: %{live_action: :transactions}} = socket),
+    do: TransactionHistory.refresh(socket)
+
   defp refresh(socket), do: load_month(socket, socket.assigns.month)
 
   defp load_suggestions(socket) do
@@ -142,6 +159,15 @@ defmodule IkeEmailsWeb.ReconciliationLive do
 
   @impl true
   def handle_event("bank:" <> event, params, socket), do: BankSync.event(event, params, socket)
+
+  def handle_event("filter_transactions", %{"filters" => params}, socket),
+    do: {:noreply, TransactionHistory.filter(socket, params)}
+
+  def handle_event("clear_filters", _, socket),
+    do: {:noreply, TransactionHistory.filter(socket, %{})}
+
+  def handle_event("transaction_page", %{"page" => page}, socket),
+    do: {:noreply, TransactionHistory.page(socket, page)}
 
   def handle_event("jump", %{"month" => month}, socket) do
     {:noreply, push_patch(socket, to: ~p"/?month=#{month}")}
@@ -202,7 +228,14 @@ defmodule IkeEmailsWeb.ReconciliationLive do
     %{prefill: prefill, transaction: transaction, month: month} = socket.assigns
     opts = [transaction_ids: [transaction.id]]
 
-    {:noreply, InvoiceUpload.create(socket, prefill, params, opts, month_path(month))}
+    {:noreply,
+     InvoiceUpload.create(
+       socket,
+       prefill,
+       params,
+       opts,
+       list_path(socket.assigns.live_action, month)
+     )}
   end
 
   def handle_event("attach_existing", %{"id" => invoice_id}, socket) do
@@ -213,7 +246,7 @@ defmodule IkeEmailsWeb.ReconciliationLive do
     {:noreply,
      socket
      |> put_flash(:info, "Invoice attached.")
-     |> push_patch(to: month_path(socket.assigns.month))}
+     |> push_patch(to: list_path(socket.assigns.live_action, socket.assigns.month))}
   end
 
   # The field sends what is pending when it loses focus, which can be after the
@@ -271,6 +304,10 @@ defmodule IkeEmailsWeb.ReconciliationLive do
 
   # A run goes on when the page is left: what it proposes is stored, and shows the
   # next time the month is opened
+  def handle_event(event, _, %{assigns: %{live_action: :transactions}} = socket)
+      when event in ["run_month_close", "approve_proposal", "reject_proposal"],
+      do: {:noreply, socket}
+
   def handle_event("run_month_close", _params, socket) do
     if socket.assigns.month_close_configured? and socket.assigns.month_close_task == nil do
       %{current_scope: scope, month: month} = socket.assigns
@@ -521,7 +558,7 @@ defmodule IkeEmailsWeb.ReconciliationLive do
     # The panel of the transaction is closed. Another one may be open by now, so
     # only the rows of the month are brought up to date.
     if open_panel?(socket, task),
-      do: push_patch(socket, to: month_path(socket.assigns.month)),
+      do: push_patch(socket, to: list_path(socket.assigns.live_action, socket.assigns.month)),
       else: refresh(socket)
   end
 
@@ -620,6 +657,8 @@ defmodule IkeEmailsWeb.ReconciliationLive do
 
   ## Rendering
 
+  defp list_path(:transactions, _month), do: ~p"/transactions"
+  defp list_path(_, month), do: month_path(month)
   defp month_param(month), do: Calendar.strftime(month, "%Y-%m")
   defp month_path(month), do: ~p"/?month=#{month_param(month)}"
   defp month_title(month), do: Calendar.strftime(month, "%B %Y")
@@ -630,38 +669,55 @@ defmodule IkeEmailsWeb.ReconciliationLive do
 
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, :history?, assigns.live_action == :transactions)
+
     ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope} active={:reconciliation}>
+    <Layouts.app
+      flash={@flash}
+      current_scope={@current_scope}
+      active={if(@history?, do: :transactions, else: :reconciliation)}
+    >
       <.header>
-        Reconciliation
-        <:subtitle>Match every payment of the month to its invoice.</:subtitle>
+        {@page_title}
+        <:subtitle>
+          {if @history?,
+            do: "Browse bank activity and match invoices across all months.",
+            else: "Match every payment of the month to its invoice."}
+        </:subtitle>
         <:actions>
           <BankSync.button_control configured={@bank_configured} status={@bank_status} />
-          <.button
-            :if={@month_close_configured? and @summary.missing + @summary.income > 0}
-            id="run-month-close"
-            phx-click="run_month_close"
-            disabled={@month_close_task != nil}
-            title="Let AI look for the invoice of every open transaction. Nothing changes until you approve."
-          >
-            <.icon
-              name={if(@month_close_task, do: "hero-arrow-path", else: "hero-sparkles")}
-              class={if(@month_close_task, do: "size-4 animate-spin", else: "size-4")}
+          <%= if @history? do %>
+            <TransactionHistory.export
+              form={@filter_form}
+              disabled={@totals.count == 0 or @filter_error != nil}
             />
-            {if(@month_close_task, do: "Looking for matches…", else: "Propose matches")}
-          </.button>
-          <%= if @statement do %>
-            <.button id="download-month-report" href={~p"/reports/#{month_param(@month)}"}>
-              <.icon name="hero-arrow-down-tray" class="size-4" /> Month report
-            </.button>
           <% else %>
             <.button
-              id="download-month-report"
-              disabled
-              title="Upload the statement of this month first"
+              :if={@month_close_configured? and @summary.missing + @summary.income > 0}
+              id="run-month-close"
+              phx-click="run_month_close"
+              disabled={@month_close_task != nil}
+              title="Let AI look for the invoice of every open transaction. Nothing changes until you approve."
             >
-              <.icon name="hero-arrow-down-tray" class="size-4" /> Month report
+              <.icon
+                name={if(@month_close_task, do: "hero-arrow-path", else: "hero-sparkles")}
+                class={if(@month_close_task, do: "size-4 animate-spin", else: "size-4")}
+              />
+              {if(@month_close_task, do: "Looking for matches…", else: "Propose matches")}
             </.button>
+            <%= if @statement do %>
+              <.button id="download-month-report" href={~p"/reports/#{month_param(@month)}"}>
+                <.icon name="hero-arrow-down-tray" class="size-4" /> Month report
+              </.button>
+            <% else %>
+              <.button
+                id="download-month-report"
+                disabled
+                title="Upload the statement of this month first"
+              >
+                <.icon name="hero-arrow-down-tray" class="size-4" /> Month report
+              </.button>
+            <% end %>
           <% end %>
         </:actions>
       </.header>
@@ -674,53 +730,59 @@ defmodule IkeEmailsWeb.ReconciliationLive do
         form={@bank_form}
       />
 
-      <div id="month-nav" class="flex items-center justify-between gap-3">
-        <.link
-          patch={month_path(Date.shift(@month, month: -1))}
-          id="prev-month"
-          aria-label="Previous month"
-          class="rounded-lg p-2 text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
-        >
-          <.icon name="hero-chevron-left" class="size-5" />
-        </.link>
-        <div class="flex flex-col items-center">
-          <h2 id="month-title" class="text-xl font-semibold tracking-tight">{month_title(@month)}</h2>
-          <.form
-            for={to_form(%{"month" => month_param(@month)}, as: :jump)}
-            id="month-form"
-            phx-change="jump"
-            class="mt-1"
+      <%= if @history? do %>
+        <TransactionHistory.toolbar form={@filter_form} error={@filter_error} totals={@totals} />
+      <% else %>
+        <div id="month-nav" class="flex items-center justify-between gap-3">
+          <.link
+            patch={month_path(Date.shift(@month, month: -1))}
+            id="prev-month"
+            aria-label="Previous month"
+            class="rounded-lg p-2 text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
           >
-            <select
-              name="month"
-              id="month-select"
-              class="select select-ghost select-xs text-base-content/60"
-              aria-label="Jump to month"
+            <.icon name="hero-chevron-left" class="size-5" />
+          </.link>
+          <div class="flex flex-col items-center">
+            <h2 id="month-title" class="text-xl font-semibold tracking-tight">
+              {month_title(@month)}
+            </h2>
+            <.form
+              for={to_form(%{"month" => month_param(@month)}, as: :jump)}
+              id="month-form"
+              phx-change="jump"
+              class="mt-1"
             >
-              <option :if={@month not in @months} value={month_param(@month)} selected>
-                {month_title(@month)}
-              </option>
-              <option
-                :for={month <- @months}
-                value={month_param(month)}
-                selected={month == @month}
+              <select
+                name="month"
+                id="month-select"
+                class="select select-ghost select-xs text-base-content/60"
+                aria-label="Jump to month"
               >
-                {month_title(month)}
-              </option>
-            </select>
-          </.form>
+                <option :if={@month not in @months} value={month_param(@month)} selected>
+                  {month_title(@month)}
+                </option>
+                <option
+                  :for={month <- @months}
+                  value={month_param(month)}
+                  selected={month == @month}
+                >
+                  {month_title(month)}
+                </option>
+              </select>
+            </.form>
+          </div>
+          <.link
+            patch={month_path(Date.shift(@month, month: 1))}
+            id="next-month"
+            aria-label="Next month"
+            class="rounded-lg p-2 text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
+          >
+            <.icon name="hero-chevron-right" class="size-5" />
+          </.link>
         </div>
-        <.link
-          patch={month_path(Date.shift(@month, month: 1))}
-          id="next-month"
-          aria-label="Next month"
-          class="rounded-lg p-2 text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
-        >
-          <.icon name="hero-chevron-right" class="size-5" />
-        </.link>
-      </div>
 
-      <.summary summary={@summary} />
+        <.summary summary={@summary} />
+      <% end %>
 
       <div
         id="transactions"
@@ -731,20 +793,31 @@ defmodule IkeEmailsWeb.ReconciliationLive do
           id="transactions-empty"
           class="hidden px-6 py-12 text-center text-base-content/60 only:block"
         >
-          No transactions in {month_title(@month)}.
+          <%= cond do %>
+            <% !@history? -> %>
+              No transactions in {month_title(@month)}.
+            <% @filtered? -> %>
+              No transactions match your filters.
+            <% true -> %>
+              No transactions yet. Sync your bank to import your history.
+          <% end %>
         </div>
         <.transaction_row
           :for={{id, transaction} <- @streams.transactions}
           id={id}
           transaction={transaction}
           month={@month}
+          history?={@history?}
         />
       </div>
+      <%= if @history? do %>
+        <TransactionHistory.pagination page={@filters.page} pages={@pages} />
+      <% end %>
 
       <.panel
         :if={@transaction}
         id="attach-panel"
-        close_path={month_path(@month)}
+        close_path={list_path(@live_action, @month)}
         class="max-w-4xl"
       >
         <:title>Add an invoice</:title>
@@ -989,6 +1062,8 @@ defmodule IkeEmailsWeb.ReconciliationLive do
   attr :transaction, :map, required: true
   attr :month, :any, required: true
 
+  attr :history?, :boolean, required: true
+
   defp transaction_row(assigns) do
     transaction = assigns.transaction
     status = Banking.status(transaction)
@@ -996,127 +1071,174 @@ defmodule IkeEmailsWeb.ReconciliationLive do
     assigns = assign(assigns, status: status, debit?: debit?)
 
     ~H"""
-    <div id={@id} data-status={@status} class="px-4 py-4 sm:px-6">
-      <div class="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <div class="w-20 shrink-0 pt-0.5 text-sm tabular-nums text-base-content/60">
-          {Calendar.strftime(@transaction.date, "%d/%m")}
-        </div>
-        <div class="min-w-0 flex-1 basis-56">
-          <div class="font-medium">{@transaction.description}</div>
-          <div
-            :if={@transaction.sender_details || @transaction.additional_information}
-            class="truncate text-sm text-base-content/60"
-          >
-            {Enum.join(
-              Enum.reject(
-                [@transaction.sender_details, @transaction.additional_information],
-                &is_nil/1
-              ),
-              " · "
-            )}
-          </div>
-        </div>
-        <div class="text-right">
-          <div class={[
-            "font-semibold tabular-nums",
-            !@debit? && "text-emerald-600 dark:text-emerald-400"
-          ]}>
-            {transaction_money(@transaction)}
-          </div>
-          <div :if={@transaction.conversion_details} class="text-xs tabular-nums text-base-content/60">
-            {@transaction.conversion_details}
-          </div>
-        </div>
-        <div class="w-40 text-right">
-          <.status_badge status={@status} id={"status-#{@transaction.id}"} />
-        </div>
-      </div>
-
-      <div class="mt-3 space-y-2 sm:pl-24">
-        <div
-          :for={invoice <- @transaction.invoices}
-          id={"#{@id}-invoice-#{invoice.id}"}
-          class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-base-200/60 px-3 py-2 text-sm"
-        >
-          <.icon name="hero-document-text" class="size-4 shrink-0 text-primary" />
-          <span class="font-medium">{invoice.issuer_name}</span>
-          <span :if={invoice.receiver_name} class="text-base-content/60">
-            → {invoice.receiver_name}
-          </span>
-          <span :if={invoice.number} class="text-base-content/60">#{invoice.number}</span>
-          <span class="text-base-content/60">{format_date(invoice.date)}</span>
-          <.invoice_amount invoice={invoice} />
-          <span class="flex-1" />
-          <a
-            href={~p"/invoices/#{invoice.id}/pdf"}
-            target="_blank"
-            rel="noopener"
-            class="font-medium text-primary hover:underline"
-          >
-            PDF
-          </a>
-          <button
-            type="button"
-            id={"detach-#{@transaction.id}-#{invoice.id}"}
-            phx-click="detach"
-            phx-value-invoice-id={invoice.id}
-            phx-value-transaction-id={@transaction.id}
-            aria-label="Detach invoice"
-            class="text-base-content/50 transition-colors hover:text-error"
-          >
-            <.icon name="hero-x-mark" class="size-4" />
-          </button>
-        </div>
-
-        <div
-          :if={@transaction.no_invoice}
-          id={"#{@id}-note"}
-          class="flex items-center gap-3 rounded-lg bg-base-200/60 px-3 py-2 text-sm"
-        >
-          <.icon name="hero-chat-bubble-left-ellipsis" class="size-4 shrink-0 text-base-content/50" />
-          <span class="min-w-0 flex-1 break-words">
-            <span class="font-medium">No invoice needed</span>
-            <span :if={@transaction.no_invoice_note} class="text-base-content/70">
-              &middot; {@transaction.no_invoice_note}
-            </span>
-          </span>
-          <button
-            type="button"
-            id={"clear-no-invoice-#{@transaction.id}"}
-            phx-click="clear_no_invoice"
-            phx-value-id={@transaction.id}
-            class="font-medium text-primary hover:underline"
-          >
-            Clear
-          </button>
-        </div>
-
-        <.proposal
-          :if={@transaction.proposal && @status in [:missing, :income]}
-          proposal={@transaction.proposal}
+    <%= if @history? do %>
+      <TransactionHistory.row id={@id} transaction={@transaction} status={@status}>
+        <.transaction_actions
+          id={@id}
           transaction={@transaction}
+          status={@status}
+          history?={true}
+          month={@month}
         />
-
-        <div class="flex flex-wrap items-center gap-2">
-          <.link
-            patch={~p"/transactions/#{@transaction.id}/invoice?month=#{month_param(@month)}"}
-            id={"add-invoice-#{@transaction.id}"}
-            class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-sm font-medium text-primary transition-colors hover:bg-primary/10"
-          >
-            <.icon name="hero-plus-small" class="size-4" /> Add invoice
-          </.link>
-          <button
-            :if={@status in [:missing, :income]}
-            type="button"
-            id={"toggle-no-invoice-#{@transaction.id}"}
-            phx-click={JS.toggle(to: "#no-invoice-form-#{@transaction.id}", display: "flex")}
-            class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-sm font-medium text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
-          >
-            <.icon name="hero-minus-circle" class="size-4" /> No invoice needed
-          </button>
+      </TransactionHistory.row>
+    <% else %>
+      <div id={@id} data-status={@status} class="px-4 py-4 sm:px-6">
+        <div class="flex flex-wrap items-start gap-x-4 gap-y-2">
+          <div class="w-20 shrink-0 pt-0.5 text-sm tabular-nums text-base-content/60">
+            {Calendar.strftime(@transaction.date, "%d/%m")}
+          </div>
+          <div class="min-w-0 flex-1 basis-56">
+            <div class="font-medium">{@transaction.description}</div>
+            <div
+              :if={@transaction.sender_details || @transaction.additional_information}
+              class="truncate text-sm text-base-content/60"
+            >
+              {Enum.join(
+                Enum.reject(
+                  [@transaction.sender_details, @transaction.additional_information],
+                  &is_nil/1
+                ),
+                " · "
+              )}
+            </div>
+          </div>
+          <div class="text-right">
+            <div class={[
+              "font-semibold tabular-nums",
+              !@debit? && "text-emerald-600 dark:text-emerald-400"
+            ]}>
+              {transaction_money(@transaction)}
+            </div>
+            <div
+              :if={@transaction.conversion_details}
+              class="text-xs tabular-nums text-base-content/60"
+            >
+              {@transaction.conversion_details}
+            </div>
+          </div>
+          <div class="w-40 text-right">
+            <.status_badge status={@status} id={"status-#{@transaction.id}"} />
+          </div>
         </div>
-        <.no_invoice_form :if={@status in [:missing, :income]} transaction={@transaction} />
+
+        <.transaction_actions
+          id={@id}
+          transaction={@transaction}
+          status={@status}
+          history?={false}
+          month={@month}
+        />
       </div>
+    <% end %>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :transaction, :map, required: true
+  attr :status, :atom, required: true
+  attr :history?, :boolean, required: true
+  attr :month, :any, required: true
+
+  defp transaction_actions(assigns) do
+    ~H"""
+    <div class={["space-y-2", !@history? && "mt-3 sm:pl-24"]}>
+      <div
+        :for={invoice <- @transaction.invoices}
+        id={"#{@id}-invoice-#{invoice.id}"}
+        class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-base-200/60 px-3 py-2 text-sm"
+      >
+        <.icon name="hero-document-text" class="size-4 shrink-0 text-primary" />
+        <span class="font-medium">{invoice.issuer_name}</span>
+        <span :if={invoice.receiver_name} class="text-base-content/60">
+          → {invoice.receiver_name}
+        </span>
+        <span :if={invoice.number} class="text-base-content/60">#{invoice.number}</span>
+        <span class="text-base-content/60">{format_date(invoice.date)}</span>
+        <.invoice_amount invoice={invoice} />
+        <span class="flex-1" />
+        <a
+          href={~p"/invoices/#{invoice.id}/pdf"}
+          target="_blank"
+          rel="noopener"
+          class="font-medium text-primary hover:underline"
+        >
+          PDF
+        </a>
+        <button
+          type="button"
+          id={"detach-#{@transaction.id}-#{invoice.id}"}
+          phx-click="detach"
+          phx-value-invoice-id={invoice.id}
+          phx-value-transaction-id={@transaction.id}
+          aria-label="Detach invoice"
+          class="text-base-content/50 transition-colors hover:text-error"
+        >
+          <.icon name="hero-x-mark" class="size-4" />
+        </button>
+      </div>
+
+      <div
+        :if={@transaction.no_invoice}
+        id={"#{@id}-note"}
+        class="flex items-center gap-3 rounded-lg bg-base-200/60 px-3 py-2 text-sm"
+      >
+        <.icon name="hero-chat-bubble-left-ellipsis" class="size-4 shrink-0 text-base-content/50" />
+        <span class="min-w-0 flex-1 break-words">
+          <span class="font-medium">No invoice needed</span>
+          <span :if={@transaction.no_invoice_note} class="text-base-content/70">
+            &middot; {@transaction.no_invoice_note}
+          </span>
+        </span>
+        <button
+          type="button"
+          id={"clear-no-invoice-#{@transaction.id}"}
+          phx-click="clear_no_invoice"
+          phx-value-id={@transaction.id}
+          class="font-medium text-primary hover:underline"
+        >
+          Clear
+        </button>
+      </div>
+
+      <.proposal
+        :if={!@history? && @transaction.proposal && @status in [:missing, :income]}
+        proposal={@transaction.proposal}
+        transaction={@transaction}
+      />
+
+      <div class="flex flex-wrap items-center gap-2">
+        <.link
+          patch={
+            if(@history?,
+              do: ~p"/transactions?attach=#{@transaction.id}",
+              else: ~p"/transactions/#{@transaction.id}/invoice?month=#{month_param(@month)}"
+            )
+          }
+          id={"add-invoice-#{@transaction.id}"}
+          class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-sm font-medium text-primary transition-colors hover:bg-primary/10"
+        >
+          <.icon name="hero-plus-small" class="size-4" /> Add invoice
+        </.link>
+        <button
+          :if={@status in [:missing, :income]}
+          type="button"
+          id={"toggle-no-invoice-#{@transaction.id}"}
+          phx-click={JS.toggle(to: "#no-invoice-form-#{@transaction.id}", display: "flex")}
+          class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-sm font-medium text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
+        >
+          <.icon name="hero-minus-circle" class="size-4" /> No invoice needed
+        </button>
+        <.link
+          :if={@history?}
+          id={"reconcile-#{@transaction.id}"}
+          navigate={month_path(@transaction.date)}
+          class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-sm font-medium text-base-content/70 transition-colors hover:bg-base-200"
+        >
+          <.icon name="hero-calendar-days" class="size-4" />
+          Reconcile {month_title(@transaction.date)}
+        </.link>
+      </div>
+      <.no_invoice_form :if={@status in [:missing, :income]} transaction={@transaction} />
     </div>
     """
   end

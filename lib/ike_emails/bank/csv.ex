@@ -1,6 +1,6 @@
 defmodule IkeEmails.Bank.Csv do
   @moduledoc """
-  Reads a CSV file as RFC 4180 has it, for `mix bank.parity`, which compares the
+  Reads and writes bank CSV files as RFC 4180 has it, for `mix bank.parity`, which compares the
   `transactions.csv` that the crawler written in Gleam saved with the rows that this app
   makes.
 
@@ -22,6 +22,44 @@ defmodule IkeEmails.Bank.Csv do
   `{:error, :malformed}`, and a quote that is never closed is `{:error, :unterminated_quote}`.
   Neither error holds the text.
   """
+
+  @fields [
+    :date,
+    :value_date,
+    :description,
+    :branch,
+    :transaction_id,
+    :amount,
+    :conversion_details,
+    :sender_details,
+    :additional_information
+  ]
+
+  def fields, do: @fields
+
+  def header, do: [Enum.join(@fields, ","), "\r\n"]
+
+  def encode_transaction(transaction) do
+    [Enum.map_join(@fields, ",", &encode_field(Map.fetch!(transaction, &1))), "\r\n"]
+  end
+
+  defp encode_field(nil), do: ""
+  defp encode_field(%Date{} = date), do: Date.to_iso8601(date)
+
+  defp encode_field(%Decimal{} = amount) do
+    cents = IkeEmails.Money.cents_from_decimal(amount)
+    fraction = abs(cents) |> rem(100) |> Integer.to_string() |> String.pad_leading(2, "0")
+    sign = if cents < 0, do: "-", else: ""
+    "#{sign}#{div(abs(cents), 100)}.#{fraction}"
+  end
+
+  defp encode_field(value) do
+    if String.contains?(value, [",", "\"", "\n", "\r"]) do
+      "\"" <> String.replace(value, "\"", "\"\"") <> "\""
+    else
+      value
+    end
+  end
 
   @doc """
   The records of `text`, each a list of the fields.

@@ -17,6 +17,14 @@ first: `mix setup` makes the user `dev@example.com` with the password
 * `/` is the monthly reconciliation: the transactions of a month, each with its
   invoices. A transaction gets an invoice by uploading its PDF or attaching one
   that exists, or is marked "no invoice needed" with a reason (tax, dividends, ...).
+* `/transactions` shows your entire bank history, newest first, 50 rows per
+  page. Expand a row to see the bank details, manage invoices and exemptions,
+  or open that month in Reconciliation. Search by description, reference,
+  sender or additional information. Filter by booking date, direction,
+  reconciliation status and unsigned amount. Choose **Filters & sort** on a phone.
+  Totals and **Export CSV** cover every matching page. The CSV preserves the
+  nine original bank fields in crawler order. Import text columns as text in a
+  spreadsheet to preserve leading zeros and avoid interpreting formulas.
 * `/invoices` lists every invoice, and uploads one before its payment is known.
 * `/settings` is where you say who you are (the name and VAT number of your business)
   and set up Elorus (your organization and your API key, see below).
@@ -111,13 +119,13 @@ it. Sentry does not scrub traces, so a new attribute has to be safe to send.
 
 Under **Settings → Alpha Bank**, save the myAlpha Web business username, password
 and Greek IBAN for one account. Enter your IkeEmails password to encrypt them.
-Saving does not contact the bank. Use **Sync bank** in Settings or Reconciliation
-and enter your IkeEmails password again for each run. A bank login may end an
+Saving does not contact the bank. Use **Sync bank** in Settings, Reconciliation
+or Transactions and enter your IkeEmails password again for each run. A bank login may end an
 existing Alpha Bank session. If the bank requests another factor, the crawler
 cannot complete that challenge. Check the bank before retrying a refused login.
 
 The server reads the last 365 days and the latest issued statement, regardless
-of the month displayed. You can close the tab. Both pages show the current run
+of the month or filters displayed. You can close the tab. All three pages show the current run
 and the last result in UTC. One run per user is allowed. A server restart
 interrupts it, and the next status check marks it interrupted. Sync again to
 resume importing. The same transactions keep their invoice links and exemptions.

@@ -97,6 +97,33 @@ defmodule IkeEmailsWeb.BankSyncLiveTest do
     refute_received {:driver_call, :login, _}
   end
 
+  test "history starts a sync and displays its result without clearing filters", %{
+    conn: conn,
+    scope: scope
+  } do
+    :ok = Settings.set_bank_credentials(scope, bank_attrs(), valid_user_password())
+
+    BankDriverStub.background_script(%{
+      fetch_statements:
+        {:ok,
+         Jason.encode!(%{
+           "Statements" => [],
+           "PreviousGrossBalance" => 0,
+           "PreviousGrossBalanceSign" => "Π",
+           "NewGrossBalance" => 0,
+           "NewGrossBalanceSign" => "Π"
+         })}
+    })
+
+    transaction_fixture(scope)
+    {:ok, view, _} = live(conn, ~p"/transactions")
+    view |> form("#transaction-filters", filters: %{direction: "in"}) |> render_change()
+    view |> element("#sync-bank") |> render_click()
+    sync(view, valid_user_password())
+    wait_for(view, "#bank-sync-result[data-outcome=success]")
+    assert has_element?(view, "#transaction-count", "0 transactions")
+  end
+
   test "a sync from settings survives navigation, refreshes the selected month and shows the result on reconnect",
        %{conn: conn, scope: scope} do
     :ok = Settings.set_bank_credentials(scope, bank_attrs(), valid_user_password())
