@@ -166,7 +166,7 @@ defmodule IkeEmails.Banking do
         where: t.user_id == ^Scope.user_id(scope),
         where: t.date >= ^first and t.date <= ^last,
         order_by: [asc: t.date, asc: t.transaction_id, asc: t.id],
-        preload: [:invoices, proposal: :invoice]
+        preload: [:invoices, proposal: [:invoice, :connection]]
     )
   end
 
@@ -228,6 +228,15 @@ defmodule IkeEmails.Banking do
     end)
   end
 
+  @doc "Serialize reconciliation changes from the browser and external assistants."
+  def lock_transaction!(scope, id) do
+    Repo.one!(
+      from t in Transaction,
+        where: t.id == ^id and t.user_id == ^Scope.user_id(scope),
+        lock: "FOR UPDATE"
+    )
+  end
+
   @doc """
   Marks a transaction as one that needs no invoice, optionally with the reason.
   A transaction that has invoices cannot be marked.
@@ -240,15 +249,21 @@ defmodule IkeEmails.Banking do
   end
 
   def mark_no_invoice(%Scope{} = scope, %Transaction{} = transaction, note) do
-    with {:ok, transaction} <-
-           scope
-           |> Scope.authorize!(transaction)
-           |> Transaction.no_invoice_changeset(%{no_invoice_note: note})
-           |> Repo.update() do
-      # What the month-close agent proposed is settled, whoever did it
-      Repo.delete_all(from p in Proposal, where: p.transaction_id == ^transaction.id)
-      {:ok, transaction}
-    end
+    Scope.authorize!(scope, transaction)
+
+    Repo.transact(fn ->
+      fresh = lock_transaction!(scope, transaction.id) |> Repo.preload(:invoices)
+      if fresh.invoices != [], do: Repo.rollback(:has_invoices)
+
+      with {:ok, transaction} <-
+             fresh
+             |> Transaction.no_invoice_changeset(%{no_invoice_note: note})
+             |> Repo.update() do
+        # What the month-close agent proposed is settled, whoever did it
+        Repo.delete_all(from p in Proposal, where: p.transaction_id == ^transaction.id)
+        {:ok, transaction}
+      end
+    end)
   end
 
   @doc """

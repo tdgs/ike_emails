@@ -16,6 +16,7 @@ defmodule IkeEmails.MonthClose.Proposal do
     field :note, :string
     field :rationale, :string
 
+    belongs_to :connection, IkeEmails.MCP.Connection, type: :binary_id
     belongs_to :user, IkeEmails.Accounts.User
     belongs_to :transaction, IkeEmails.Banking.Transaction
     belongs_to :invoice, IkeEmails.Invoicing.Invoice

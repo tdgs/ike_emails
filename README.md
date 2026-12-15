@@ -264,6 +264,103 @@ For an authorized live check, run one sync, compare the transaction counts and
 latest statement with the bank, then verify that another run adds no duplicates.
 Keep the standalone crawler available until this check succeeds.
 
+## Connect an assistant over MCP
+
+The optional Streamable HTTP server is available to every existing IkeEmails user.
+Each connection is bound to the account that approved it. Only connect a client
+you trust with financial information. The assistant and its provider can receive
+transaction descriptions, bank references, invoice fields and other results.
+
+### Set up a client
+
+Copy the HTTPS URL in **Settings → Connected assistants**. Replace
+`example.org` in the following commands with that host. Run the client and
+the browser on the same machine. The server accepts native OAuth clients with
+loopback callbacks at `/callback` on localhost, 127.0.0.1 or ::1. A hosted
+connector with a remote redirect URL cannot register.
+
+For Codex, add the server and follow the sign-in prompt.
+
+    codex mcp add ike --url https://example.org/mcp
+
+For an explicit login requesting all levels, run the following command.
+You can still choose a lower level in the browser.
+
+    codex mcp login --scopes ledger:read,ledger:prepare,ledger:write,offline_access ike
+
+For Claude Code, use the HTTP transport and sign in.
+
+    claude mcp add --transport http ike https://example.org/mcp
+    claude mcp login ike
+
+Check the account and callback in the browser. The client supplies its own
+display name. Approve only a connection you started. Read only is selected by
+default. Each higher level includes the tools of the previous level.
+
+| Permission | What it adds | Tools |
+| --- | --- | --- |
+| Read only (`ledger:read`) | Search transactions and invoices, reconcile totals, find candidates, check month progress, statement availability and stored bank sync status | `search_transactions`, `transaction_totals`, `get_transaction`, `search_invoices`, `get_invoice`, `find_matching_invoices`, `get_month_summary`, `list_proposals`, `list_statements`, `get_bank_sync_status` |
+| Prepare for review (`ledger:prepare`) | Stage PDFs and suggest matches or exemptions for review in Invoices and the monthly reconciliation page | `prepare_invoice_upload`, `list_invoice_drafts`, `update_invoice_draft`, `propose_invoice_match`, `propose_no_invoice` |
+| Direct editing (`ledger:write`) | Save invoices, edit fields, reconcile payments and decide proposals without another confirmation. Requires the account password on the IkeEmails consent page | `finalize_invoice_draft`, `update_invoice`, `attach_invoice`, `detach_invoice`, `mark_no_invoice`, `clear_no_invoice`, `approve_proposal`, `reject_proposal` |
+
+A first request to try is “Show me the missing invoices for October 2026,
+grouped by supplier. Suggest possible matches and leave uncertain ones open.”
+The assistant cannot fetch PDFs, delete invoices, run a bank sync, change
+credentials or import from Elorus. Approve Elorus imports in the browser.
+
+Use **Settings → Connected assistants** to review changes or revoke a
+connection immediately. Signing out of the website leaves the connection
+active. Revoking stops future calls and unused uploads. Previously saved
+edits, drafts and proposals stay in your account for review.
+
+### Tool conventions
+
+* Use ISO dates and `YYYY-MM` for months. Amounts are integer cents. Bank
+  amounts are signed EUR, filter bounds are unsigned and inclusive. List
+  pages start at 1 and contain up to 50 records. Totals cover all pages.
+* Use the current `version` from the record when editing. Attaching or
+  detaching also requires `invoice_version`. After `stale_version`, read the
+  record again and reconsider the change. To propose a match, pass a candidate
+  returned for this transaction and connection within the last 15 minutes.
+* Supply a fresh `idempotency_key` for each change. Retrying an identical
+  request on the same connection returns the original success receipt. Reusing
+  a successful key for different arguments returns `key_reused`.
+* To stage a PDF, call `prepare_invoice_upload` with `filename` and `fields`.
+  A client with local file access must PUT the raw bytes to the returned
+  `upload_url` with `Content-Type: application/pdf` and
+  `Authorization: Bearer <upload_token>`. Keep the token out of URLs, logs
+  and chat. It allows one successful upload of up to 20,000,000 bytes within
+  ten minutes. Uploaded drafts expire after seven days. A saved invoice
+  needs a PDF, issuer name, date, currency and positive amount. Staged files
+  are cleaned up after finalization, discard or expiry.
+
+### Enable the server
+
+MCP is off by default. Run the normal migrations, set `PHX_HOST` to the
+canonical HTTPS host without a scheme or trailing slash, and set
+`MCP_ENABLED=true`. Generate a separate, persistent private signing key once
+and store the resulting single line as the secret `MCP_SIGNING_KEY_BASE64`.
+
+    openssl ecparam -genkey -name prime256v1 -noout | openssl base64 -A
+
+For Kamal, `APP_HOST` supplies `PHX_HOST`. Add the key to the production
+1Password Environment and run `make sync-secrets`. Set the GitHub production
+environment variable `MCP_ENABLED` to `true` for the Action and set it in the
+deployment environment for local Kamal deploys. The key is required only when
+enabled. Unset the flag and redeploy to stop serving MCP. To permanently
+disconnect a client, revoke its grant before disabling the server.
+
+OAuth uses authorization code with S256 PKCE, dynamic client registration and
+a resource audience of `https://<host>/mcp`. Access tokens last 15 minutes.
+With `offline_access`, refresh tokens rotate on use, expire after 30 days of
+inactivity and have a 90-day absolute limit. Reuse invalidates the family.
+The crawler token below is independent. A connection is limited to 120 tool
+calls per minute on the application node.
+
+For local tests, `mix test test/ike_emails_web/mcp_test.exs` uses a temporary
+signing key, sandboxed PostgreSQL and in-memory PDF storage. For manual client
+checks use a trusted HTTPS development host and synthetic records.
+
 ## API
 
 The bank crawler logs in as a user, and pushes that user's bank transactions. It trades

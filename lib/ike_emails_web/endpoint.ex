@@ -48,9 +48,12 @@ defmodule IkeEmailsWeb.Endpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
+  plug IkeEmailsWeb.Plugs.MCP
+
   # A multipart body is the PDF of a statement (PUT /api/statements/:month) and a little
   # more around it. Without the length, Plug refuses anything over 8 MB with a 413
   plug Plug.Parsers,
+    body_reader: {IkeEmailsWeb.Plugs.MCP, :read_body, []},
     parsers: [
       :urlencoded,
       {:multipart, length: IkeEmails.Storage.max_pdf_bytes() + 1_000_000},
@@ -64,12 +67,18 @@ defmodule IkeEmailsWeb.Endpoint do
   # the authorization header are scrubbed by default. There is no
   # Sentry.PlugCapture, it is for Cowboy and reports twice on Bandit, see
   # IkeEmails.Application for how the errors are reported.
-  plug Sentry.PlugContext, body_scrubber: nil
+  plug :sentry_context
 
   plug Plug.MethodOverride
   plug Plug.Head
   plug Plug.Session, @session_options
   plug IkeEmailsWeb.Router
+
+  # OAuth query strings include browser interaction handles and client state.
+  defp sentry_context(%{private: %{ike_oauth: true}} = conn, _opts), do: conn
+
+  defp sentry_context(conn, _opts),
+    do: Sentry.PlugContext.call(conn, Sentry.PlugContext.init(body_scrubber: nil))
 
   defp health_check(%Plug.Conn{request_path: "/up"} = conn, _opts) do
     conn |> Plug.Conn.send_resp(200, "ok") |> Plug.Conn.halt()

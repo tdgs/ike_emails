@@ -51,6 +51,8 @@ defmodule IkeEmails.MixProject do
   defp deps do
     [
       {:phoenix, "~> 1.8.1"},
+      {:attesto_phoenix, "~> 5.4.1"},
+      {:attesto_mcp_server, "~> 3.18.0"},
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.13"},
       {:postgrex, ">= 0.0.0"},

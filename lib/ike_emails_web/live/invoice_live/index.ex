@@ -10,6 +10,8 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
   alias IkeEmails.InvoiceExtractor
   alias IkeEmails.Invoicing
   alias IkeEmails.Invoicing.Invoice
+  alias IkeEmails.MCP
+  alias MCP.Drafts
   alias IkeEmailsWeb.InvoiceUpload
 
   @impl true
@@ -24,6 +26,8 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
      |> assign(:extract_configured?, InvoiceExtractor.configured?())
      |> assign(:extracting?, false)
      |> assign(:extract_error, nil)
+     |> assign(:draft, nil)
+     |> stream(:drafts, [])
      |> stream(:invoices, [])
      |> InvoiceUpload.allow()}
   end
@@ -48,6 +52,24 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
     |> InvoiceUpload.assign_form(Invoicing.change_invoice(invoice))
   end
 
+  defp apply_action(socket, :draft, %{"id" => id}) do
+    with true <- MCP.enabled?(),
+         {n, ""} when n > 0 and n <= 9_223_372_036_854_775_807 <- Integer.parse(id),
+         %MCP.Draft{} = draft <- Drafts.get(socket.assigns.current_scope, n) do
+      socket
+      |> assign(draft: draft, invoice: %Invoice{})
+      |> InvoiceUpload.assign_form(
+        Invoicing.change_invoice(%Invoice{}, MCP.Ledger.fields(draft.fields))
+      )
+    else
+      _ ->
+        socket
+        |> assign(draft: nil)
+        |> put_flash(:error, "Draft unavailable.")
+        |> push_patch(to: ~p"/invoices")
+    end
+  end
+
   defp apply_action(socket, :edit, %{"id" => id}) do
     invoice = Invoicing.get_invoice!(socket.assigns.current_scope, id)
 
@@ -61,7 +83,12 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
     invoices =
       Invoicing.list_invoices(socket.assigns.current_scope, search: socket.assigns.search)
 
-    stream(socket, :invoices, invoices, reset: true)
+    drafts = if MCP.enabled?(), do: Drafts.awaiting(socket.assigns.current_scope), else: []
+
+    socket
+    |> assign(:draft_count, length(drafts))
+    |> stream(:drafts, drafts, reset: true)
+    |> stream(:invoices, invoices, reset: true)
   end
 
   ## Events
@@ -89,6 +116,12 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
   def handle_event("extract", _params, socket),
     do: {:noreply, InvoiceUpload.extract(socket, socket.assigns.invoice)}
 
+  def handle_event("save", %{"invoice" => params}, %{assigns: %{live_action: :draft}} = socket),
+    do: review(socket, {:save, params})
+
+  def handle_event("discard", _, %{assigns: %{live_action: :draft}} = socket),
+    do: review(socket, :discard)
+
   def handle_event("save", %{"invoice" => params}, %{assigns: %{live_action: :edit}} = socket) do
     case Invoicing.update_invoice(socket.assigns.current_scope, socket.assigns.invoice, params) do
       {:ok, _invoice} ->
@@ -103,6 +136,28 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
   def handle_event("save", %{"invoice" => params}, %{assigns: %{live_action: :new}} = socket) do
     %{invoice: invoice} = socket.assigns
     {:noreply, InvoiceUpload.create(socket, invoice, params, [], ~p"/invoices")}
+  end
+
+  defp review(socket, action) do
+    case Drafts.review(socket.assigns.current_scope, socket.assigns.draft, action) do
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> put_flash(
+           :info,
+           if(action == :discard, do: "Draft discarded.", else: "Invoice saved.")
+         )
+         |> push_patch(to: ~p"/invoices")}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply, InvoiceUpload.assign_form(socket, %{changeset | action: :validate})}
+
+      {:error, _} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "Could not save this draft. Check for changes or a duplicate PDF.")
+         |> push_patch(to: ~p"/invoices")}
+    end
   end
 
   ## Reading the PDF with AI, see IkeEmailsWeb.InvoiceUpload
@@ -129,6 +184,58 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
           </.button>
         </:actions>
       </.header>
+
+      <section
+        :if={@draft_count > 0}
+        id="pending-invoices"
+        class="space-y-3 rounded-2xl bg-base-100 p-5 ring-1 ring-base-300"
+      >
+        <h2 class="font-medium">Awaiting review · {@draft_count}</h2>
+        <div id="drafts" phx-update="stream" class="divide-y divide-base-300">
+          <.link
+            :for={{id, d} <- @streams.drafts}
+            id={id}
+            patch={~p"/invoices/drafts/#{d.id}"}
+            class="flex items-center justify-between gap-3 rounded-lg px-2 py-3 transition hover:bg-primary/5"
+          >
+            <div class="min-w-0">
+              <p class="truncate text-sm font-medium">{d.filename}</p>
+              <p class="truncate text-xs text-base-content/70">
+                From {d.connection.name} · Expires {format_date(d.expires_at)}
+              </p>
+            </div>
+            <span class="text-sm text-primary">
+              Review <.icon name="hero-chevron-right" class="size-4" />
+            </span>
+          </.link>
+        </div>
+      </section>
+      <.panel :if={@live_action == :draft && @draft} id="draft-panel" close_path={~p"/invoices"}>
+        <:title>Review invoice</:title>
+        <:subtitle>Uploaded by {@draft.connection.name}</:subtitle>
+        <.link
+          id="draft-pdf"
+          href={~p"/invoices/drafts/#{@draft.id}/pdf"}
+          target="_blank"
+          rel="noopener"
+          class="mb-4 inline-block break-all text-sm text-primary hover:underline"
+        >
+          View PDF · {@draft.filename}
+        </.link>
+        <.invoice_form id="draft-form" form={@form} submit_label="Save invoice">
+          <:actions>
+            <button
+              type="button"
+              id="discard-draft"
+              class="cursor-pointer text-sm text-error hover:underline"
+              phx-click="discard"
+              data-confirm="Discard this draft?"
+            >
+              Discard draft
+            </button>
+          </:actions>
+        </.invoice_form>
+      </.panel>
 
       <.form for={to_form(%{"q" => @search}, as: :search)} id="invoice-search" phx-change="search">
         <.input

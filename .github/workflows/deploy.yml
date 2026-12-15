@@ -41,6 +41,8 @@ jobs:
       APP_HOST: ${{ secrets.APP_HOST }}
       SECRET_KEY_BASE: ${{ secrets.SECRET_KEY_BASE }}
       SETTINGS_ENCRYPTION_KEY: ${{ secrets.SETTINGS_ENCRYPTION_KEY }}
+      MCP_ENABLED: ${{ vars.MCP_ENABLED }}
+      MCP_SIGNING_KEY_BASE64: ${{ secrets.MCP_SIGNING_KEY_BASE64 }}
       POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -70,6 +72,10 @@ jobs:
               missing=1
             fi
           done
+          if [ "$MCP_ENABLED" = "true" ] && [ -z "$MCP_SIGNING_KEY_BASE64" ]; then
+            echo "::error::Set MCP_SIGNING_KEY_BASE64 before enabling MCP"
+            missing=1
+          fi
           exit $missing
 
       - uses: ruby/setup-ruby@v1

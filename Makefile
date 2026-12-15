@@ -27,6 +27,9 @@ sync-secrets:
 		for name in DEPLOY_HOST APP_HOST SECRET_KEY_BASE SETTINGS_ENCRYPTION_KEY POSTGRES_PASSWORD \
 			AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY ANTHROPIC_API_KEY SENTRY_DSN; do \
 			printenv $$name | gh secret set $$name --env production || exit 1; \
-		done'
+		done; \
+		if [ -n "$$MCP_SIGNING_KEY_BASE64" ]; then \
+			printenv MCP_SIGNING_KEY_BASE64 | gh secret set MCP_SIGNING_KEY_BASE64 --env production || exit 1; \
+		fi'
 	op read "op://Employee/ike-emails GitHub Actions deploy key/private key?ssh-format=openssh" \
 		| gh secret set DEPLOY_SSH_KEY --env production

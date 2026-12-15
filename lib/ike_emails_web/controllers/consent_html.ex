@@ -1,0 +1,67 @@
+defmodule IkeEmailsWeb.ConsentHTML do
+  use IkeEmailsWeb, :html
+
+  def show(assigns) do
+    ~H"""
+    <Layouts.app flash={@flash} current_scope={@current_scope}>
+      <section class="mx-auto max-w-lg space-y-5 rounded-2xl bg-base-100 p-6 shadow-sm ring-1 ring-base-300">
+        <.header>Connect an assistant</.header>
+        <p class="break-words">
+          <strong>{@client.name}</strong> wants access to the records of {@current_scope.user.email}.
+        </p>
+        <p class="text-sm break-all">
+          The app supplied its own name. Only approve a connection you started on this device. Your browser will return to {@redirect_uri}.
+        </p>
+        <.form for={@form} id="mcp-consent" action={~p"/oauth/consent"} class="space-y-4">
+          <input type="hidden" name="view" value={@form[:view].value} />
+          <label class="block text-sm font-medium">
+            Access for up to 90 days
+            <select
+              id="mcp-level"
+              name={@form[:level].name}
+              class="mt-1 w-full rounded-lg border border-base-300 bg-base-100 px-3 py-2"
+            >
+              {Phoenix.HTML.Form.options_for_select(@levels, @form[:level].value)}
+            </select>
+          </label>
+          <ul class="space-y-2 text-sm">
+            <li>
+              <strong>Read only</strong>
+              shares transactions, invoice details, proposals and summaries with the assistant.
+            </li>
+            <li :if={length(@levels) > 1}>
+              <strong>Prepare for review</strong>
+              also lets it upload drafts and propose matches or exemptions.
+            </li>
+            <li :if={length(@levels) > 2}>
+              <strong>Direct editing</strong>
+              also lets it save and edit invoices, reconcile payments and decide proposals without further approval.
+            </li>
+          </ul>
+          <.input
+            :if={length(@levels) > 2}
+            type="password"
+            field={@form[:password]}
+            autocomplete="current-password"
+            label="IkeEmails password (required for direct editing only)"
+          />
+          <p class="text-sm text-base-content/70">
+            You can revoke access in Settings. Signing out leaves this connection active.
+          </p>
+          <div class="flex justify-end gap-3">
+            <.button id="mcp-deny" name="decision" value="deny">Deny</.button>
+            <.button
+              id="mcp-allow"
+              name="decision"
+              value="allow"
+              class="rounded-lg bg-primary px-4 py-2 text-primary-content hover:opacity-90"
+            >
+              Connect
+            </.button>
+          </div>
+        </.form>
+      </section>
+    </Layouts.app>
+    """
+  end
+end

@@ -48,6 +48,41 @@ defmodule IkeEmails.Invoicing do
     )
   end
 
+  @doc "One bounded invoice page with the same party and number search as the browser."
+  def invoice_page(scope, filters, currency, matched, page) do
+    query = Invoice |> where([i], i.user_id == ^Scope.user_id(scope)) |> search(filters.search)
+    query = if filters.from, do: where(query, [i], i.date >= ^filters.from), else: query
+    query = if filters.to, do: where(query, [i], i.date <= ^filters.to), else: query
+
+    query =
+      if filters.min,
+        do: where(query, [i], i.amount_cents >= ^Money.cents_from_decimal(filters.min)),
+        else: query
+
+    query =
+      if filters.max,
+        do: where(query, [i], i.amount_cents <= ^Money.cents_from_decimal(filters.max)),
+        else: query
+
+    query = if currency, do: where(query, [i], i.currency == ^currency), else: query
+    linked = from l in "invoice_transactions", select: l.invoice_id
+
+    query =
+      case matched do
+        nil -> query
+        true -> where(query, [i], i.id in subquery(linked))
+        false -> where(query, [i], i.id not in subquery(linked))
+      end
+
+    Repo.all(
+      from i in query,
+        order_by: [desc: i.date, desc: i.id],
+        preload: :transactions,
+        limit: 51,
+        offset: ^((page - 1) * 50)
+    )
+  end
+
   defp search(query, term) when is_binary(term) do
     case String.trim(term) do
       "" ->
@@ -227,7 +262,16 @@ defmodule IkeEmails.Invoicing do
   defp link(scope, invoice_id, transaction_ids) do
     transaction_ids = Enum.uniq(transaction_ids)
     transactions = from(t in Transaction, where: t.user_id == ^Scope.user_id(scope))
-    known = Repo.aggregate(where(transactions, [t], t.id in ^transaction_ids), :count)
+
+    known =
+      Repo.all(
+        from t in transactions,
+          where: t.id in ^transaction_ids,
+          order_by: t.id,
+          lock: "FOR UPDATE",
+          select: t.id
+      )
+      |> length()
 
     if known == length(transaction_ids) do
       rows = Enum.map(transaction_ids, &%{invoice_id: invoice_id, transaction_id: &1})
@@ -250,11 +294,32 @@ defmodule IkeEmails.Invoicing do
   Updates what is typed in. The PDF stays.
   """
   def update_invoice(%Scope{} = scope, %Invoice{} = invoice, attrs) do
-    scope
-    |> Scope.authorize!(invoice)
-    |> Invoice.with_amount_input()
-    |> Invoice.changeset(attrs)
-    |> Repo.update()
+    Scope.authorize!(scope, invoice)
+
+    Repo.transact(fn ->
+      current =
+        Repo.one!(
+          from i in Invoice,
+            where: i.id == ^invoice.id and i.user_id == ^invoice.user_id,
+            lock: "FOR UPDATE"
+        )
+
+      fields = Invoice.__schema__(:fields)
+
+      if Map.take(current, fields) != Map.take(invoice, fields) do
+        {:error,
+         Ecto.Changeset.add_error(
+           change_invoice(invoice, attrs),
+           :issuer_name,
+           "This invoice changed. Reload before editing."
+         )}
+      else
+        current
+        |> Invoice.with_amount_input()
+        |> Invoice.changeset(attrs)
+        |> Repo.update()
+      end
+    end)
   end
 
   @doc """
@@ -289,10 +354,17 @@ defmodule IkeEmails.Invoicing do
     Scope.authorize!(scope, invoice)
     Scope.authorize!(scope, transaction)
 
-    Repo.delete_all(
-      from "invoice_transactions",
-        where: [invoice_id: ^invoice_id, transaction_id: ^transaction.id]
-    )
+    {:ok, :ok} =
+      Repo.transact(fn ->
+        IkeEmails.Banking.lock_transaction!(scope, transaction.id)
+
+        Repo.delete_all(
+          from "invoice_transactions",
+            where: [invoice_id: ^invoice_id, transaction_id: ^transaction.id]
+        )
+
+        {:ok, :ok}
+      end)
 
     :ok
   end

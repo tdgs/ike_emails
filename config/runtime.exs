@@ -20,6 +20,23 @@ if System.get_env("PHX_SERVER") do
   config :ike_emails, IkeEmailsWeb.Endpoint, server: true
 end
 
+# MCP tokens use a stable signing key independent of the browser and crawler.
+if config_env() == :test or System.get_env("MCP_ENABLED") == "true" do
+  {origin, pem} =
+    if config_env() == :test do
+      key = :public_key.generate_key({:namedCurve, :secp256r1})
+
+      {"https://www.example.com",
+       :public_key.pem_encode([:public_key.pem_entry_encode(:ECPrivateKey, key)])}
+    else
+      host = System.fetch_env!("PHX_HOST")
+      {"https://" <> host, Base.decode64!(System.fetch_env!("MCP_SIGNING_KEY_BASE64"))}
+    end
+
+  config :attesto, Attesto.Keystore.Static, signing_pem: pem
+  config :ike_emails, :mcp_origin, origin
+end
+
 # Reading the PDF of an invoice with a language model is optional: without
 # AI_MODEL the feature is off. AI_MODEL is a provider and a model, such as
 # anthropic:claude-sonnet-5-5 or openai:gpt-5, and the provider's own API key

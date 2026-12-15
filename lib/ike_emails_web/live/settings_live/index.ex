@@ -14,6 +14,7 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
   use IkeEmailsWeb, :live_view
 
   alias IkeEmails.Settings
+  alias IkeEmails.MCP
   alias IkeEmailsWeb.BankSync
 
   @impl true
@@ -24,6 +25,7 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
      |> assign(:token_error, nil)
      |> BankSync.init()
      |> assign(bank_edit: false, bank_save_error: nil, bank_attempt: 0)
+     |> assistants(1)
      |> assign_settings()}
   end
 
@@ -40,9 +42,62 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
     assign(socket, :form, to_form(changeset, as: :settings))
   end
 
+  defp assistants(socket, page) do
+    scope = socket.assigns.current_scope
+
+    if MCP.enabled?() do
+      events = MCP.activity(scope, page)
+
+      socket
+      |> assign(:mcp_endpoint, MCP.origin() <> "/mcp")
+      |> assign(activity_page: page, more_events: length(events) > 20)
+      |> stream(:connections, MCP.connections(scope), reset: true)
+      |> stream(:activities, Enum.take(events, 20), reset: true)
+    else
+      assign(socket, :mcp_endpoint, nil)
+    end
+  end
+
+  defp connection_status(%{revoked_at: revoked}) when not is_nil(revoked),
+    do: "Revoked " <> timestamp(revoked)
+
+  defp connection_status(c) do
+    cond do
+      not DateTime.after?(c.expires_at, MCP.now()) -> "Expired " <> timestamp(c.expires_at)
+      "offline_access" in c.scopes and not c.refresh_active -> "No active session"
+      true -> "Access until " <> timestamp(c.expires_at)
+    end
+  end
+
+  defp timestamp(nil), do: "Never"
+  defp timestamp(value), do: Calendar.strftime(value, "%d %b %Y, %H:%M UTC")
+
   ## Events
 
   @impl true
+  def handle_event(event, _, %{assigns: %{mcp_endpoint: nil}} = socket)
+      when event in ["revoke_assistant", "activity"], do: {:noreply, socket}
+
+  def handle_event("revoke_assistant", %{"id" => id}, socket) do
+    case MCP.revoke(socket.assigns.current_scope, id) do
+      :ok -> {:noreply, socket |> assistants(1) |> put_flash(:info, "Assistant disconnected.")}
+      :error -> {:noreply, assistants(socket, 1)}
+    end
+  end
+
+  def handle_event("activity", %{"move" => move}, socket) do
+    page = socket.assigns.activity_page
+
+    next =
+      case move do
+        "older" when socket.assigns.more_events -> page + 1
+        "newer" -> max(1, page - 1)
+        _ -> 1
+      end
+
+    {:noreply, assistants(socket, next)}
+  end
+
   def handle_event("save", %{"settings" => params}, socket) do
     case Settings.update_settings(socket.assigns.current_scope, params) do
       {:ok, _settings} ->
@@ -416,6 +471,94 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
             </button>
           </div>
         </.form>
+      </section>
+      <section
+        :if={@mcp_endpoint}
+        id="connected-assistants"
+        class="space-y-5 rounded-2xl bg-base-100 p-6 ring-1 ring-base-300"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <h2 class="text-sm font-semibold uppercase tracking-wide text-base-content/60">
+            Connected assistants
+          </h2>
+          <button
+            type="button"
+            id="activity-refresh"
+            phx-click="activity"
+            phx-value-move="refresh"
+            class="cursor-pointer rounded-lg p-2 text-primary transition hover:bg-primary/10"
+            aria-label="Refresh connections and activity"
+          >
+            <.icon name="hero-arrow-path" class="size-4" />
+          </button>
+        </div>
+        <p class="text-sm text-base-content/70">
+          Add this MCP server to Codex or Claude Code. Sign in here to choose what it can do. Only connect assistants you trust with financial data.
+        </p>
+        <code class="block select-all break-all rounded-lg bg-base-200 p-3 text-sm">
+          {@mcp_endpoint}
+        </code>
+        <div id="assistant-list" phx-update="stream" class="divide-y divide-base-300">
+          <p id="connections-empty" class="hidden py-3 text-sm text-base-content/60 only:block">
+            No connections yet.
+          </p>
+          <div
+            :for={{id, c} <- @streams.connections}
+            id={id}
+            class="flex flex-wrap items-center justify-between gap-4 py-4"
+          >
+            <div class="min-w-0">
+              <h3 class="break-words font-medium">{c.name} · {MCP.OAuth.level(c.scopes)}</h3>
+              <p class="text-xs text-base-content/70">Last used {timestamp(c.last_used_at)}</p>
+              <p class="text-xs text-base-content/70">
+                {connection_status(c)}
+              </p>
+            </div>
+            <button
+              :if={!c.revoked_at and DateTime.after?(c.expires_at, MCP.now())}
+              id={"revoke-#{c.id}"}
+              type="button"
+              phx-click="revoke_assistant"
+              phx-value-id={c.id}
+              data-confirm="Disconnect this assistant immediately?"
+              phx-disable-with="Revoking…"
+              class="cursor-pointer rounded-lg border border-error/30 px-3 py-2 text-sm text-error transition hover:bg-error/10"
+            >
+              Revoke access
+            </button>
+          </div>
+        </div>
+        <h3 class="text-sm font-semibold">Recent changes</h3>
+        <div id="assistant-activity" phx-update="stream" class="divide-y divide-base-300 text-sm">
+          <p id="activity-empty" class="hidden py-3 text-base-content/60 only:block">No edits yet.</p>
+          <div
+            :for={{id, e} <- @streams.activities}
+            id={id}
+            class="flex flex-wrap justify-between gap-2 py-3"
+          >
+            <div class="min-w-0 break-words">
+              <.link :if={e.path} href={e.path} class="font-medium text-primary hover:underline">
+                {String.replace(e.operation, "_", " ")}
+              </.link>
+              <span :if={!e.path}>{String.replace(e.operation, "_", " ")}</span>
+              · {e.connection.name} · {String.replace(e.outcome, "_", " ")}
+            </div>
+            <time class="text-xs text-base-content/70">{timestamp(e.inserted_at)}</time>
+          </div>
+        </div>
+        <div class="flex justify-end gap-4 text-sm text-primary">
+          <button
+            :if={@activity_page > 1}
+            id="activity-newer"
+            phx-click="activity"
+            phx-value-move="newer"
+          >
+            Newer
+          </button>
+          <button :if={@more_events} id="activity-older" phx-click="activity" phx-value-move="older">
+            Older
+          </button>
+        </div>
       </section>
     </Layouts.app>
     """
