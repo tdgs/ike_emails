@@ -50,15 +50,23 @@ defmodule IkeEmails.Bank.Driver do
   @callback login(session(), Credentials.t()) :: :ok | {:error, reason()}
 
   @doc "The statements of the last `days` days of the account, as the bank's JSON text."
-  @callback fetch_statements(session(), iban :: String.t(), days :: pos_integer()) ::
+  @callback fetch_statements(
+              session(),
+              iban :: IkeEmails.Chrome.Secret.t() | String.t(),
+              days :: pos_integer()
+            ) ::
               {:ok, String.t()} | {:error, reason()}
 
   @doc "The details of at most 20 transactions."
-  @callback fetch_details(session(), iban :: String.t(), ids :: [String.t()]) ::
+  @callback fetch_details(
+              session(),
+              iban :: IkeEmails.Chrome.Secret.t() | String.t(),
+              ids :: [String.t()]
+            ) ::
               {:ok, details()} | {:error, reason()}
 
   @doc "The list of issued monthly statements (the Copies tab), as the bank's JSON text."
-  @callback list_estatements(session(), iban :: String.t()) ::
+  @callback list_estatements(session(), iban :: IkeEmails.Chrome.Secret.t() | String.t()) ::
               {:ok, String.t()} | {:error, reason()}
 
   @doc "A monthly statement as `%{bytes: size, base64: data}`."

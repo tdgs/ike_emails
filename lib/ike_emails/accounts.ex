@@ -8,11 +8,10 @@ defmodule IkeEmails.Accounts do
   alias IkeEmails.Accounts.User
   alias IkeEmails.Repo
 
-  # The Elorus API key of a user is sealed with their password (see
-  # IkeEmails.Settings), and there is no way to change a password yet. When there is,
-  # a change must call IkeEmails.Settings.reseal_elorus_token(scope, old, new), and a
-  # reset (the old password is not known) must call
-  # IkeEmails.Settings.clear_elorus_token(scope), or the key cannot be opened any more.
+  # A future password change must call Settings.reseal_elorus_token/3 and seal the
+  # bank credentials again (there is no function for that yet) in the same transaction.
+  # On a reset without the old password use clear_elorus_token/1 and
+  # clear_bank_credentials/1 instead.
 
   @doc """
   Creates a user from an `email` and a `password` (at least 12 characters).
@@ -50,4 +49,24 @@ defmodule IkeEmails.Accounts do
   end
 
   def get_user_by_email_and_password(_email, _password), do: nil
+
+  @doc """
+  Checks the password of a user who is logged in, for the forms that ask for it again.
+  The guesses are counted with those of the login, see `IkeEmails.Accounts.LoginThrottle`.
+
+  Returns `:ok`, `{:error, :invalid_password}` or `{:error, :locked}`.
+  """
+  def check_password(%User{} = user, password) do
+    cond do
+      LoginThrottle.attempt(user.id) == :locked ->
+        {:error, :locked}
+
+      is_binary(password) and byte_size(password) <= 72 and User.valid_password?(user, password) ->
+        LoginThrottle.succeeded(user.id)
+        :ok
+
+      true ->
+        {:error, :invalid_password}
+    end
+  end
 end

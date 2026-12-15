@@ -8,13 +8,23 @@ defmodule IkeEmails.Bank.Credentials do
   could not be called). The password is also never put in a function head on its own.
   """
 
+  alias IkeEmails.Chrome.Secret
+
   @derive {Inspect, except: [:username, :password, :iban]}
   @enforce_keys [:username, :password, :iban]
   defstruct [:username, :password, :iban]
 
   @type t :: %__MODULE__{
-          username: String.t(),
-          password: String.t(),
-          iban: String.t()
+          username: Secret.t(),
+          password: Secret.t(),
+          iban: Secret.t()
         }
+
+  def new(username, password, iban) do
+    %__MODULE__{
+      username: Secret.new(username),
+      password: Secret.new(password),
+      iban: Secret.new(iban)
+    }
+  end
 end

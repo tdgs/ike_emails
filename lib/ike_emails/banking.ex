@@ -6,7 +6,8 @@ defmodule IkeEmails.Banking do
   import Ecto.Query, warn: false
 
   alias IkeEmails.Accounts.Scope
-  alias IkeEmails.Banking.Transaction
+  alias IkeEmails.Banking.{Transaction, TransactionFilter}
+  alias IkeEmails.Money
   alias IkeEmails.MonthClose.Proposal
   alias IkeEmails.Repo
 
@@ -24,6 +25,122 @@ defmodule IkeEmails.Banking do
         where: t.user_id == ^Scope.user_id(scope),
         order_by: [desc: t.date, desc: t.id]
     )
+  end
+
+  @page_size 50
+
+  @doc "One page of bank history and totals across all matching pages, in cents."
+  def paginate_transactions(%Scope{} = scope, %TransactionFilter{} = filters) do
+    totals = transaction_totals(scope, filters)
+    pages = max(1, ceil(totals.count / @page_size))
+    page = filters.page |> max(1) |> min(pages)
+
+    transactions =
+      scope
+      |> export_transactions(filters)
+      |> limit(@page_size)
+      |> offset(^((page - 1) * @page_size))
+      |> preload(:invoices)
+      |> Repo.all()
+
+    %{transactions: transactions, totals: totals, page: page, pages: pages}
+  end
+
+  def transaction_totals(%Scope{} = scope, %TransactionFilter{} = filters) do
+    {count, credits, debits} =
+      scope
+      |> filtered_transactions(filters)
+      |> select(
+        [t],
+        {count(t.id), filter(sum(t.amount), t.amount > 0), filter(sum(t.amount), t.amount < 0)}
+      )
+      |> Repo.one!()
+
+    incoming = if credits, do: Money.cents_from_decimal(credits), else: 0
+    outgoing = if debits, do: abs(Money.cents_from_decimal(debits)), else: 0
+    %{count: count, incoming: incoming, outgoing: outgoing, net: incoming - outgoing}
+  end
+
+  @doc "The ordered, unpaginated query for streaming a user's bank history."
+  def export_transactions(%Scope{} = scope, %TransactionFilter{} = filters) do
+    order =
+      case filters.sort do
+        "newest" -> [desc: :date, desc: :id]
+        "oldest" -> [asc: :date, asc: :id]
+        "highest" -> [desc: :amount, desc: :id]
+        "lowest" -> [asc: :amount, asc: :id]
+      end
+
+    scope |> filtered_transactions(filters) |> order_by(^order)
+  end
+
+  defp filtered_transactions(scope, filters) do
+    query = from t in Transaction, as: :transaction, where: t.user_id == ^Scope.user_id(scope)
+    query = if filters.from, do: where(query, [t], t.date >= ^filters.from), else: query
+    query = if filters.to, do: where(query, [t], t.date <= ^filters.to), else: query
+
+    query =
+      if filters.min,
+        do: where(query, [t], fragment("abs(?)", t.amount) >= ^filters.min),
+        else: query
+
+    query =
+      if filters.max,
+        do: where(query, [t], fragment("abs(?)", t.amount) <= ^filters.max),
+        else: query
+
+    query =
+      case filters.direction do
+        "in" -> where(query, [t], t.amount > 0)
+        "out" -> where(query, [t], t.amount < 0)
+        "all" -> query
+      end
+
+    query |> search_transactions(filters.search) |> filter_status(filters.status)
+  end
+
+  defp search_transactions(query, ""), do: query
+
+  defp search_transactions(query, search) do
+    # PostgreSQL's C locale folds only ASCII. Normalize Greek capitals and final
+    # sigma explicitly, and use strpos so % and _ in bank references stay literal.
+    term = search |> String.downcase() |> String.replace("ς", "σ")
+
+    predicate =
+      Enum.reduce(
+        [:description, :transaction_id, :sender_details, :additional_information],
+        false,
+        fn field, acc ->
+          dynamic(
+            [t],
+            ^acc or
+              fragment(
+                "strpos(translate(lower(?), 'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΆΈΉΊΌΎΏΪΫς', 'αβγδεζηθικλμνξοπρστυφχψωάέήίόύώϊϋσ'), ?) > 0",
+                field(t, ^field),
+                ^term
+              )
+          )
+        end
+      )
+
+    where(query, ^predicate)
+  end
+
+  defp filter_status(query, "all"), do: query
+
+  defp filter_status(query, status) do
+    # Mirror status/1 without multiplying amounts for payments with several invoices.
+    linked =
+      from l in "invoice_transactions",
+        where: l.transaction_id == parent_as(:transaction).id,
+        select: 1
+
+    case status do
+      "invoiced" -> where(query, [t], exists(linked))
+      "exempt" -> where(query, [t], not exists(linked) and t.no_invoice)
+      "missing" -> where(query, [t], not exists(linked) and not t.no_invoice and t.amount < 0)
+      "income" -> where(query, [t], not exists(linked) and not t.no_invoice and t.amount >= 0)
+    end
   end
 
   @doc """

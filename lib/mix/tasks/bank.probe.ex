@@ -359,11 +359,11 @@ defmodule Mix.Tasks.Bank.Probe do
   defp ask_credentials do
     say("")
 
-    %Credentials{
-      username: prompt_secret("User name (not shown): "),
-      password: prompt_secret("Password (not shown): "),
-      iban: ""
-    }
+    Credentials.new(
+      prompt_secret("User name (not shown): "),
+      prompt_secret("Password (not shown): "),
+      ""
+    )
   end
 
   @doc false

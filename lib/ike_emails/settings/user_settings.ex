@@ -19,6 +19,10 @@ defmodule IkeEmails.Settings.UserSettings do
     # Whether a key is stored, which is all the pages need to know
     field :elorus_token_set, :boolean, virtual: true, default: false
 
+    field :bank_credentials_sealed, :string, redact: true, load_in_query: false
+    field :bank_credentials_salt, :string, redact: true, load_in_query: false
+    field :bank_credentials_set, :boolean, virtual: true, default: false
+
     belongs_to :user, IkeEmails.Accounts.User
 
     timestamps(type: :utc_datetime)

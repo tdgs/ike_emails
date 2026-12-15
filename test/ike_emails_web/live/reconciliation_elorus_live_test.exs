@@ -717,6 +717,23 @@ defmodule IkeEmailsWeb.ReconciliationElorusLiveTest do
     end
   end
 
+  test "history searches the selected income month and returns there after an import", %{
+    conn: conn,
+    scope: scope
+  } do
+    stub(invoices: [invoice_json(%{"id" => "a", "date" => "2025-03-01"})])
+    transaction_fixture(scope)
+    row = income(scope, %{"date" => "2025-03-05"})
+    {:ok, view, _} = live(conn, ~p"/transactions")
+    view |> element("#add-invoice-#{row.id}") |> render_click()
+    assert has_element?(view, "#search-elorus", "March 2025")
+    search(view)
+    wait_for(view, "#attach-elorus-a")
+    view |> element("#attach-elorus-a") |> render_click()
+    assert_patch(view, ~p"/transactions", 5_000)
+    assert has_element?(view, "#status-#{row.id}[data-status=invoiced]")
+  end
+
   describe "attaching" do
     test "stores the invoice with its PDF, attaches it and closes the panel", %{
       conn: conn,

@@ -23,10 +23,9 @@ config :ike_emails, IkeEmailsWeb.Endpoint,
   live_view: [signing_salt: "d7nq+Ax8"]
 
 # What is left out of the logs: the values of the params with these in their name.
-# This is the default, said here since the password and the API key of Elorus that
-# are typed in at /settings depend on it (they are the top level params `password`
-# and `api_token`)
-config :phoenix, :filter_parameters, ["password", "token"]
+# Keep sensitive field names at the top level of the Elorus and bank forms.
+# This lets Phoenix filter both parsed fields and the encoded form in crash reports.
+config :phoenix, :filter_parameters, ["password", "token", "bank_username", "iban"]
 
 # Invoice PDFs are stored in S3 (SeaweedFS locally, see compose.yaml)
 config :ike_emails, IkeEmails.Storage, adapter: IkeEmails.Storage.S3
@@ -45,7 +44,7 @@ config :opentelemetry, traces_exporter: :none
 # settings (see IkeEmails.Settings)
 config :ike_emails, IkeEmails.Elorus, base_url: "https://api.elorus.com"
 
-# The API key of Elorus of a user is sealed with a key of the server and the
+# Bank credentials and the Elorus key are sealed with a key of the server and the
 # password of the user, see IkeEmails.Settings.SealedToken. The key of the server
 # comes from the environment, see config/runtime.exs. The iterations of PBKDF2 are
 # to take 200 to 500 ms on the server. They are not stored with a sealed key: changing

@@ -37,17 +37,7 @@ defmodule IkeEmails.Bank.Parity do
   alias IkeEmails.Bank.Alpha.Detail
   alias IkeEmails.Bank.Alpha.Statement
 
-  @fields [
-    :date,
-    :value_date,
-    :description,
-    :branch,
-    :transaction_id,
-    :amount,
-    :conversion_details,
-    :sender_details,
-    :additional_information
-  ]
+  @fields IkeEmails.Bank.Csv.fields()
   @key [:transaction_id, :amount, :description]
 
   @type row :: %{optional(atom()) => String.t() | nil}

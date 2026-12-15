@@ -54,11 +54,8 @@ defmodule IkeEmails.Bank.Sync do
   rows it has details for are returned all the same, with `stopped` set to the status, no
   statement, and the ids it did not get to in `skipped`. See `IkeEmails.Bank.Crawl.complete?/1`.
 
-  A statement that is `nil` in the result means that the bank has issued none yet, that the
-  crawl was stopped, or that it could not be read (the list could not be read, the PDF could
-  not be fetched or was not a PDF). They are not told apart: the rows are good whichever it
-  was, and a missing statement is picked up by the next crawl. The Gleam crawler failed the
-  program after it had written everything else, and this is the closest equivalent.
+  The statement_status distinguishes a failed download from a month without
+  an issued PDF. A failure to get a PDF does not invalidate verified rows.
 
   Options of `crawl/2`:
 
@@ -180,11 +177,13 @@ defmodule IkeEmails.Bank.Sync do
     with {:ok, statements} <- statements(settings, session, iban),
          {:ok, fetched} <- details(settings, session, iban, statements) do
       {rows, rejected} = rows(statements, fetched)
+      {status, pdf} = statement(settings, session, iban, fetched.stopped)
 
       {:ok,
        %Crawl{
          rows: rows,
-         statement: statement(settings, session, iban, fetched.stopped),
+         statement: pdf,
+         statement_status: status,
          details_failed: length(fetched.skipped),
          skipped: fetched.skipped,
          rejected: rejected,
@@ -265,7 +264,8 @@ defmodule IkeEmails.Bank.Sync do
     {rows, rejected}
   end
 
-  defp statement(_settings, _session, _iban, stopped) when not is_nil(stopped), do: nil
+  defp statement(_settings, _session, _iban, stopped) when not is_nil(stopped),
+    do: {:not_requested, nil}
 
   defp statement(settings, session, iban, nil) do
     with {:ok, body} <- settings.driver.list_estatements(session, iban),
@@ -273,9 +273,11 @@ defmodule IkeEmails.Bank.Sync do
          {:ok, latest} <- EStatements.latest(estatements),
          {:ok, file} <- settings.driver.fetch_estatement(session, latest.id),
          {:ok, pdf} <- Pdf.decode(file) do
-      %{month: EStatements.month(latest), file_name: EStatements.file_name(latest), pdf: pdf}
+      {:downloaded,
+       %{month: EStatements.month(latest), file_name: EStatements.file_name(latest), pdf: pdf}}
     else
-      {:error, _reason} -> nil
+      {:error, :none} -> {:unavailable, nil}
+      {:error, _reason} -> {:failed, nil}
     end
   end
 end

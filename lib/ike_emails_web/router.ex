@@ -40,6 +40,7 @@ defmodule IkeEmailsWeb.Router do
     live_session :require_authenticated_user,
       on_mount: [{IkeEmailsWeb.UserAuth, :require_authenticated}] do
       live "/", ReconciliationLive, :index
+      live "/transactions", ReconciliationLive, :transactions
       live "/transactions/:id/invoice", ReconciliationLive, :attach
 
       live "/invoices", InvoiceLive.Index, :index
@@ -51,6 +52,7 @@ defmodule IkeEmailsWeb.Router do
       live "/settings", SettingsLive.Index, :index
     end
 
+    post "/transactions/export", TransactionExportController, :create
     get "/invoices/:id/pdf", InvoicePdfController, :show
     get "/statements/:id/pdf", StatementPdfController, :show
     get "/reports/:month", MonthReportController, :show

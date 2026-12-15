@@ -38,14 +38,21 @@ defmodule IkeEmailsWeb.Layouts do
   def app(assigns) do
     ~H"""
     <header class="border-b border-base-300 bg-base-100/80 backdrop-blur sticky top-0 z-10">
-      <div class="mx-auto flex max-w-5xl items-center gap-6 px-4 py-3 sm:px-6">
+      <div class="mx-auto flex max-w-5xl flex-wrap items-center gap-x-3 gap-y-2 lg:gap-x-5 px-4 py-3 sm:px-6">
         <.link navigate={~p"/"} class="flex items-center gap-2 font-semibold tracking-tight">
           <.icon name="hero-document-check" class="size-5 text-primary" /> IkeEmails
         </.link>
-        <nav class="flex flex-1 items-center gap-1 text-sm">
+        <nav class="order-last flex w-full flex-wrap items-center justify-between text-xs sm:justify-start sm:gap-1 sm:text-sm lg:order-none lg:flex-1">
           <%= if @current_scope do %>
             <.nav_link navigate={~p"/"} active={@active == :reconciliation} id="nav-reconciliation">
               Reconciliation
+            </.nav_link>
+            <.nav_link
+              navigate={~p"/transactions"}
+              active={@active == :transactions}
+              id="nav-transactions"
+            >
+              Transactions
             </.nav_link>
             <.nav_link navigate={~p"/invoices"} active={@active == :invoices} id="nav-invoices">
               Invoices
@@ -58,8 +65,12 @@ defmodule IkeEmailsWeb.Layouts do
             </.nav_link>
           <% end %>
         </nav>
-        <div :if={@current_scope} class="flex items-center gap-3 text-sm">
-          <span id="current-user" class="hidden text-base-content/60 sm:inline">
+        <div :if={@current_scope} class="ml-auto flex items-center gap-3 text-sm">
+          <span
+            id="current-user"
+            title={@current_scope.user.email}
+            class="hidden max-w-48 truncate text-base-content/60 sm:inline lg:max-w-28"
+          >
             {@current_scope.user.email}
           </span>
           <.link
@@ -95,8 +106,9 @@ defmodule IkeEmailsWeb.Layouts do
     <.link
       navigate={@navigate}
       id={@id}
+      aria-current={@active && "page"}
       class={[
-        "rounded-md px-3 py-1.5 font-medium transition-colors",
+        "rounded-md px-1 py-1.5 font-medium transition-colors sm:px-3",
         if(@active,
           do: "bg-base-200 text-base-content",
           else: "text-base-content/60 hover:bg-base-200/60 hover:text-base-content"

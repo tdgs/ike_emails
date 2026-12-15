@@ -23,8 +23,8 @@ defmodule IkeEmails.BankDriverStub do
   for every id asked for (see `details_json/1`), a list of no monthly statements, and
   `{:error, :not_scripted}` for the statements and the PDF, which have no sensible default.
 
-  The script is kept in the process dictionary of the test, so the crawl must run in the
-  test process, and tests that use it can be async.
+  Scripts are process-local for async tests. A non-async test can install a
+  fallback for a supervised worker with background_script/1.
   """
 
   @behaviour IkeEmails.Bank.Driver
@@ -115,8 +115,14 @@ defmodule IkeEmails.BankDriverStub do
     end
   end
 
+  def background_script(answers) do
+    Application.put_env(:ike_emails, __MODULE__, %{test: self(), answers: answers})
+
+    ExUnit.Callbacks.on_exit(__MODULE__, fn -> Application.delete_env(:ike_emails, __MODULE__) end)
+  end
+
   defp state do
-    Process.get(__MODULE__) ||
+    Process.get(__MODULE__) || Application.get_env(:ike_emails, __MODULE__) ||
       raise "the driver was used in a process that has no script, see IkeEmails.BankDriverStub"
   end
 

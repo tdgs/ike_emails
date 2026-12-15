@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+# The Docker CLI reads seccomp profiles on the deployment host.
+profile=$(ruby deploy/chromium/profile.rb)
+printf '%s\n' "$profile" | ssh "deploy@${DEPLOY_HOST:?}" \
+  'set -eu; mkdir -p .kamal; tmp=$(mktemp .kamal/ike-seccomp.XXXXXX); cat > "$tmp"; mv "$tmp" .kamal/ike-seccomp.json'

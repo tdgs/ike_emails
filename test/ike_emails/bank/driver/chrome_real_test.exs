@@ -35,7 +35,7 @@ defmodule IkeEmails.Bank.Driver.ChromeRealTest do
   end
 
   defp credentials(username \\ "someone", password \\ "right-password") do
-    %Credentials{username: username, password: password, iban: @iban}
+    Credentials.new(username, password, @iban)
   end
 
   defp base_options(url) do

@@ -3,6 +3,9 @@ defmodule IkeEmails.Settings do
   The settings of a user: who they are as the issuer of the invoices imported from
   Elorus, and the Elorus account to read them from.
 
+  The bank login is sealed as a unit and opened for a single sync by
+  `IkeEmails.Bank.SyncRunner`. Bank and Elorus ciphertexts are not interchangeable.
+
   The API key of Elorus is kept sealed, with the server key and the login password
   of the user (see `IkeEmails.Settings.SealedToken`), so the password is needed to
   save it and to use it. It is opened in `IkeEmails.Elorus.Connection`, which holds
@@ -15,28 +18,37 @@ defmodule IkeEmails.Settings do
 
   require Logger
 
+  alias IkeEmails.Accounts
   alias IkeEmails.Accounts.Scope
   alias IkeEmails.Accounts.User
   alias IkeEmails.Elorus.Connection
   alias IkeEmails.Elorus.Credentials
   alias IkeEmails.Repo
+  alias IkeEmails.Settings.BankAccount
   alias IkeEmails.Settings.SealedToken
   alias IkeEmails.Settings.UserSettings
 
   @doc """
   The settings of the user, or empty ones that are not saved yet: never `nil`.
 
-  The sealed API key is not read. `:elorus_token_set` tells whether there is one.
+  Only the presence of the bank login and Elorus API key is read.
   """
   def get_settings(%Scope{} = scope) do
     user_id = Scope.user_id(scope)
-    fields = UserSettings.__schema__(:fields) -- [:elorus_token_sealed]
+
+    fields =
+      UserSettings.__schema__(:fields) --
+        [:elorus_token_sealed, :bank_credentials_sealed, :bank_credentials_salt]
 
     Repo.one(
       from s in UserSettings,
         where: s.user_id == ^user_id,
         select: struct(s, ^fields),
-        select_merge: %{elorus_token_set: not is_nil(s.elorus_token_sealed)}
+        select_merge: %{
+          elorus_token_set: not is_nil(s.elorus_token_sealed),
+          bank_credentials_set:
+            not is_nil(s.bank_credentials_sealed) and not is_nil(s.bank_credentials_salt)
+        }
     ) || %UserSettings{user_id: user_id}
   end
 
@@ -211,6 +223,11 @@ defmodule IkeEmails.Settings do
     end
   end
 
+  defdelegate bank_configured?(scope), to: BankAccount, as: :configured?
+  defdelegate set_bank_credentials(scope, attrs, password), to: BankAccount, as: :set
+  defdelegate unseal_bank_credentials(scope, password), to: BankAccount, as: :unseal
+  defdelegate clear_bank_credentials(scope), to: BankAccount, as: :clear
+
   defp present(value) when is_binary(value) do
     case String.trim(value) do
       "" -> nil
@@ -220,8 +237,11 @@ defmodule IkeEmails.Settings do
 
   defp present(_value), do: nil
 
-  defp check_password(%Scope{user: %User{} = user}, password) when is_binary(password) do
-    if User.valid_password?(user, password), do: :ok, else: {:error, :invalid_password}
+  # A lockout reads as a wrong password, as it does at the login: `:locked` already
+  # means that the Elorus key is not open
+  defp check_password(%Scope{user: %User{} = user}, password) do
+    with {:error, _reason} <- Accounts.check_password(user, password),
+         do: {:error, :invalid_password}
   end
 
   defp check_password(_scope, _password), do: {:error, :invalid_password}

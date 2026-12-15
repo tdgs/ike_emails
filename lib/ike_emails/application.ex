@@ -15,6 +15,8 @@ defmodule IkeEmails.Application do
       {Phoenix.PubSub, name: IkeEmails.PubSub},
       # Counts the wrong passwords, see IkeEmails.Accounts.LoginThrottle
       IkeEmails.Accounts.LoginThrottle,
+      {Registry, keys: :unique, name: IkeEmails.Bank.Registry},
+      {DynamicSupervisor, name: IkeEmails.Bank.Supervisor, strategy: :one_for_one},
       # Runs the slow calls (to Elorus) away from the LiveViews that wait for them
       {Task.Supervisor, name: IkeEmails.TaskSupervisor},
       # The processes that hold the Elorus credentials of the users who unlocked

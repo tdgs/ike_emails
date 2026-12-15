@@ -17,6 +17,14 @@ first: `mix setup` makes the user `dev@example.com` with the password
 * `/` is the monthly reconciliation: the transactions of a month, each with its
   invoices. A transaction gets an invoice by uploading its PDF or attaching one
   that exists, or is marked "no invoice needed" with a reason (tax, dividends, ...).
+* `/transactions` shows your entire bank history, newest first, 50 rows per
+  page. Expand a row to see the bank details, manage invoices and exemptions,
+  or open that month in Reconciliation. Search by description, reference,
+  sender or additional information. Filter by booking date, direction,
+  reconciliation status and unsigned amount. Choose **Filters & sort** on a phone.
+  Totals and **Export CSV** cover every matching page. The CSV preserves the
+  nine original bank fields in crawler order. Import text columns as text in a
+  spreadsheet to preserve leading zeros and avoid interpreting formulas.
 * `/invoices` lists every invoice, and uploads one before its payment is known.
 * `/settings` is where you say who you are (the name and VAT number of your business)
   and set up Elorus (your organization and your API key, see below).
@@ -106,6 +114,42 @@ status and the time. A trace of the model (`gen_ai.chat`, shown by Sentry under
 Explore, Agents) holds the provider, the model, the tokens, why it stopped and the size
 of the PDF. Neither holds a header, a body, the prompt, the PDF or what was read from
 it. Sentry does not scrub traces, so a new attribute has to be safe to send.
+
+## Manual Alpha Bank sync
+
+Under **Settings → Alpha Bank**, save the myAlpha Web business username, password
+and Greek IBAN for one account. Enter your IkeEmails password to encrypt them.
+Saving does not contact the bank. Use **Sync bank** in Settings, Reconciliation
+or Transactions and enter your IkeEmails password again for each run. A bank login may end an
+existing Alpha Bank session. If the bank requests another factor, the crawler
+cannot complete that challenge. Check the bank before retrying a refused login.
+
+The server reads the last 365 days and the latest issued statement, regardless
+of the month or filters displayed. You can close the tab. All three pages show the current run
+and the last result in UTC. One run per user is allowed. A server restart
+interrupts it, and the next status check marks it interrupted. Sync again to
+resume importing. The same transactions keep their invoice links and exemptions.
+A different PDF for the same month replaces the old one. Keep using the same
+account when replacing credentials, because the ledger and statements are per user.
+
+A balance mismatch prevents imports. If the bank stops sending details, the sync
+keeps verified rows and reports the incomplete result. A skipped transaction lacked
+details, a rejected line had a bad date, and an invalid row failed validation.
+A failed statement download or upload leaves imported transactions in place.
+
+The username, password and IBAN share a sealed payload bound to the user and
+the bank integration. They use the same server key and password derivation as
+Elorus, with a separate salt and purpose. The worker opens them for one run only.
+Removing the login keeps imported records. Backups can retain the sealed payload
+for 30 days. Losing or changing `SETTINGS_ENCRYPTION_KEY` requires re-entering
+both bank and Elorus credentials. **Never save real bank credentials in development
+or tests**, which have fixed server keys. A future password change must reseal
+both integrations. A password reset must clear both.
+
+The server runs Chromium headlessly using a temporary, isolated profile. In local
+development install Chrome or Chromium and set `CHROME_PATH` if needed. Run
+`mix test --include chrome` to exercise a real browser against local test pages.
+The standalone crawler and API continue to work.
 
 ## Users
 
@@ -204,6 +248,21 @@ read any more. After deploying, each user enters theirs on `/settings` and unloc
 Then delete the old secrets from the Environment and from GitHub, and revoke the old
 Elorus API key and issue a new one, as it was in the GitHub secrets and the container
 environment.
+
+### Chromium in production
+
+The release image installs Chromium and runs as an unprivileged user. The
+`.kamal/hooks/pre-app-boot` hook installs a Docker seccomp profile on the host
+before starting the web container. It uses the same SSH target as Kamal.
+`deploy/chromium/profile.rb` starts with a pinned Moby default profile and
+allows the namespace combinations needed by the Chromium sandbox. Keep that
+profile up to date alongside Docker. The host must allow unprivileged user
+namespaces. A browser startup failure should be investigated on the host with
+the sandbox enabled.
+
+For an authorized live check, run one sync, compare the transaction counts and
+latest statement with the bank, then verify that another run adds no duplicates.
+Keep the standalone crawler available until this check succeeds.
 
 ## API
 

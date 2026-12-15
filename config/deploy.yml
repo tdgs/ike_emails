@@ -10,6 +10,9 @@ servers:
   web:
     hosts:
       - <%= ENV.fetch("DEPLOY_HOST") %>
+    options:
+      init: true
+      security-opt: seccomp=.kamal/ike-seccomp.json
     # Migrations run on every start. If one fails the container exits, the
     # health check fails and Kamal keeps the previous version running.
     cmd: sh -c "bin/migrate && exec bin/server"
