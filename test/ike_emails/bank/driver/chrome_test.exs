@@ -17,7 +17,7 @@ defmodule IkeEmails.Bank.Driver.ChromeTest do
   # What the driver waits for is short in the tests
   @fast [poll_interval: 1, login_timeout: 100, element_timeout: 100, logout_timeout: 100]
 
-  defp credentials, do: %Credentials{username: @username, password: @password, iban: @iban}
+  defp credentials, do: Credentials.new(@username, @password, @iban)
 
   defp open!(opts \\ []) do
     {:ok, session} = Driver.open([chrome: Fake] ++ @fast ++ opts)

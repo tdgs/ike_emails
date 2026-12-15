@@ -18,12 +18,14 @@ defmodule IkeEmailsWeb.ReconciliationLive do
   alias IkeEmails.MonthClose
   alias IkeEmails.Settings
   alias IkeEmails.Statements
+  alias IkeEmailsWeb.BankSync
   alias IkeEmailsWeb.InvoiceUpload
 
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
      socket
+     |> BankSync.init()
      |> assign(:page_title, "Reconciliation")
      |> assign(:transaction, nil)
      |> assign(:months, [])
@@ -139,6 +141,8 @@ defmodule IkeEmailsWeb.ReconciliationLive do
   ## Events
 
   @impl true
+  def handle_event("bank:" <> event, params, socket), do: BankSync.event(event, params, socket)
+
   def handle_event("jump", %{"month" => month}, socket) do
     {:noreply, push_patch(socket, to: ~p"/?month=#{month}")}
   end
@@ -450,6 +454,11 @@ defmodule IkeEmailsWeb.ReconciliationLive do
   end
 
   # The result of a search whose panel was closed meanwhile
+  def handle_info({:bank, event}, socket) do
+    socket = BankSync.refresh(socket)
+    {:noreply, if(event == :finished, do: refresh(socket), else: socket)}
+  end
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   # The month is named, as the one that is open may not be the one of the run
@@ -627,6 +636,7 @@ defmodule IkeEmailsWeb.ReconciliationLive do
         Reconciliation
         <:subtitle>Match every payment of the month to its invoice.</:subtitle>
         <:actions>
+          <BankSync.button_control configured={@bank_configured} status={@bank_status} />
           <.button
             :if={@month_close_configured? and @summary.missing + @summary.income > 0}
             id="run-month-close"
@@ -655,6 +665,14 @@ defmodule IkeEmailsWeb.ReconciliationLive do
           <% end %>
         </:actions>
       </.header>
+
+      <BankSync.panel
+        attempt={@sync_attempt}
+        status={@bank_status}
+        dialog={@bank_dialog}
+        error={@bank_error}
+        form={@bank_form}
+      />
 
       <div id="month-nav" class="flex items-center justify-between gap-3">
         <.link

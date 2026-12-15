@@ -91,7 +91,6 @@ defmodule IkeEmails.Bank.Driver.Chrome do
   alias IkeEmails.Bank.Credentials
   alias IkeEmails.Bank.Driver.Console
   alias IkeEmails.Chrome.Page
-  alias IkeEmails.Chrome.Secret
 
   @login_url "https://secure.alpha.gr/myAlphaWeb/business/"
   @username_selector "input[placeholder*='username']"
@@ -364,7 +363,7 @@ defmodule IkeEmails.Bank.Driver.Chrome do
   end
 
   defp fill(session, page, selector, text) do
-    args = %{selector: selector, value: Secret.new(text)}
+    args = %{selector: selector, value: text}
 
     with {:ok, _filled} <- login_script(session, page, "fill", args, []), do: :ok
   end
@@ -447,7 +446,7 @@ defmodule IkeEmails.Bank.Driver.Chrome do
   `priv/bank/statements.js` returns. It can take minutes, and is waited for five.
   """
   @impl true
-  @spec fetch_statements(session(), String.t(), pos_integer()) ::
+  @spec fetch_statements(session(), IkeEmails.Chrome.Secret.t() | String.t(), pos_integer()) ::
           {:ok, String.t()} | {:error, term()}
   def fetch_statements(session, iban, days) do
     statements(session, "fetch", %{iban: iban, days: days}, @statements_timeout)
@@ -460,7 +459,7 @@ defmodule IkeEmails.Bank.Driver.Chrome do
   (401 or 403), if it did. More than 20 ids are `{:error, :too_many_ids}`.
   """
   @impl true
-  @spec fetch_details(session(), String.t(), [String.t()]) ::
+  @spec fetch_details(session(), IkeEmails.Chrome.Secret.t() | String.t(), [String.t()]) ::
           {:ok, IkeEmails.Bank.Driver.details()} | {:error, term()}
   def fetch_details(_session, _iban, ids) when length(ids) > @details_batch,
     do: {:error, :too_many_ids}
@@ -502,7 +501,8 @@ defmodule IkeEmails.Bank.Driver.Chrome do
   `listEStatements` returns.
   """
   @impl true
-  @spec list_estatements(session(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  @spec list_estatements(session(), IkeEmails.Chrome.Secret.t() | String.t()) ::
+          {:ok, String.t()} | {:error, term()}
   def list_estatements(session, iban) do
     statements(session, "listEStatements", %{iban: iban}, @list_timeout)
   end

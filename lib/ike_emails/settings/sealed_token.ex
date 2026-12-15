@@ -1,7 +1,6 @@
 defmodule IkeEmails.Settings.SealedToken do
   @moduledoc """
-  Seals the Elorus API key of a user, to keep it in the database. It cannot be
-  hashed, as the key itself is needed to call Elorus, so it is encrypted
+  Seals an Elorus API key or a bank login for storage. Each is encrypted
   (XChaCha20-Poly1305, with `Plug.Crypto.MessageEncryptor`) under a key that
   needs two secrets:
 
@@ -12,8 +11,8 @@ defmodule IkeEmails.Settings.SealedToken do
   guess costs the iterations of PBKDF2.
 
   The sealed value is `"<id of the server key>.XCP.<ciphertext>"`. The user id
-  is authenticated with it, so one that is copied to the row of another user
-  does not decrypt.
+  and purpose are authenticated with it. Copying ciphertext between users or
+  between integrations fails authentication. The original Elorus format is unchanged.
 
   The server key is read at every call from the configuration (see
   `config/runtime.exs`), as a list of one `{id, key}`; the first of the list seals:
@@ -22,7 +21,7 @@ defmodule IkeEmails.Settings.SealedToken do
         keys: [{"1", <<32 bytes>>}],
         iterations: 600_000
 
-  There is no rotation: a new server key makes every user enter their API key again
+  A new server key requires users to re-enter both integrations’ credentials
   (see "Deploying" in the README). The id is kept in the sealed value, so that a value
   of another key is told apart from a wrong password.
   """
@@ -32,7 +31,8 @@ defmodule IkeEmails.Settings.SealedToken do
 
   @key_bytes 32
   @salt_bytes 16
-  @aad "ike_emails:elorus_api_token:v1:"
+  @elorus "ike_emails:elorus_api_token:v1:"
+  @bank "ike_emails:bank_credentials:v1:"
 
   @doc """
   The API key as it is sent to Elorus: spaces around it are trimmed, and what is
@@ -58,12 +58,17 @@ defmodule IkeEmails.Settings.SealedToken do
 
   Returns `{sealed, salt}`, which are kept together.
   """
-  def seal(token, password, user_id) when is_binary(token) and is_binary(password) do
+  def seal(token, password, user_id), do: encrypt(token, password, @elorus <> to_string(user_id))
+
+  def seal_bank(payload, password, user_id),
+    do: encrypt(payload, password, @bank <> to_string(user_id))
+
+  defp encrypt(token, password, aad) when is_binary(token) and is_binary(password) do
     {key_id, server_key} = keys!() |> List.first()
 
     salt = :crypto.strong_rand_bytes(@salt_bytes)
     key = derive_key(password, salt, server_key)
-    ciphertext = MessageEncryptor.encrypt(token, aad(user_id), key, key)
+    ciphertext = MessageEncryptor.encrypt(token, aad, key, key)
 
     {key_id <> "." <> ciphertext, Base.url_encode64(salt, padding: false)}
   end
@@ -73,28 +78,32 @@ defmodule IkeEmails.Settings.SealedToken do
   was sealed for another user and one whose server key is gone are all
   `{:error, :undecryptable}`.
   """
-  def unseal(sealed, salt, password, user_id)
-      when is_binary(sealed) and is_binary(salt) and is_binary(password) do
+  def unseal(sealed, salt, password, user_id),
+    do: decrypt(sealed, salt, password, @elorus <> to_string(user_id))
+
+  def unseal_bank(sealed, salt, password, user_id),
+    do: decrypt(sealed, salt, password, @bank <> to_string(user_id))
+
+  defp decrypt(sealed, salt, password, aad)
+       when is_binary(sealed) and is_binary(salt) and is_binary(password) do
     with [key_id, "XCP." <> _ = ciphertext] <- String.split(sealed, ".", parts: 2),
          {_id, server_key} <- List.keyfind(keys!(), key_id, 0),
          {:ok, salt} <- Base.url_decode64(salt, padding: false),
          key = derive_key(password, salt, server_key),
-         {:ok, token} <- MessageEncryptor.decrypt(ciphertext, aad(user_id), key, key) do
+         {:ok, token} <- MessageEncryptor.decrypt(ciphertext, aad, key, key) do
       {:ok, token}
     else
       _ -> {:error, :undecryptable}
     end
   end
 
-  def unseal(_sealed, _salt, _password, _user_id), do: {:error, :undecryptable}
+  defp decrypt(_sealed, _salt, _password, _aad), do: {:error, :undecryptable}
 
   defp derive_key(password, salt, server_key) do
     password
     |> KeyGenerator.generate(salt, iterations: iterations(), length: @key_bytes, digest: :sha256)
     |> then(&:crypto.mac(:hmac, :sha256, server_key, &1))
   end
-
-  defp aad(user_id), do: @aad <> to_string(user_id)
 
   defp iterations, do: Keyword.fetch!(config(), :iterations)
 

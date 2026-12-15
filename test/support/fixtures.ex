@@ -26,6 +26,14 @@ defmodule IkeEmails.Fixtures do
     user
   end
 
+  def bank_attrs do
+    %{
+      "bank_username" => "bank-user-marker",
+      "bank_password" => " hidden-password-π ",
+      "iban" => "GR1601101250000000012300695"
+    }
+  end
+
   def valid_user_password, do: "a valid password 123"
 
   @doc """

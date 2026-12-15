@@ -11,7 +11,7 @@ defmodule IkeEmails.Bank.SyncTest do
   @chi "\u{03A7}"
 
   @iban "GR9999999999999999999999999"
-  @credentials %Credentials{username: "sentinel-user", password: "sentinel-password", iban: @iban}
+  defp credentials, do: Credentials.new("sentinel-user", "sentinel-password", @iban)
   @pdf "%PDF-1.4\nsynthetic statement\n%%EOF\n"
 
   # A line of the statements of the bank, a credit of 10 unless `changes` say otherwise
@@ -87,7 +87,7 @@ defmodule IkeEmails.Bank.SyncTest do
     BankDriverStub.script(answers)
 
     opts = Keyword.merge([driver: BankDriverStub, sleep: &send(test, {:slept, &1})], opts)
-    Sync.crawl(@credentials, opts)
+    Sync.crawl(credentials(), opts)
   end
 
   defp calls(calls \\ []) do
@@ -165,7 +165,12 @@ defmodule IkeEmails.Bank.SyncTest do
     end
 
     test "reads the days it is given, for the IBAN of the credentials" do
-      answers = %{fetch_statements: fn [@iban, 30] -> {:ok, statements_body([])} end}
+      answers = %{
+        fetch_statements: fn [iban, 30] ->
+          assert IkeEmails.Chrome.Secret.reveal(iban) == @iban
+          {:ok, statements_body([])}
+        end
+      }
 
       assert {:ok, %Crawl{rows: []}} = run(answers, days: 30)
       assert {:fetch_statements, [:iban, 30]} in calls()
@@ -179,7 +184,7 @@ defmodule IkeEmails.Bank.SyncTest do
     test "uses the driver of the configuration when it is given none" do
       BankDriverStub.script(readable([]))
 
-      assert {:ok, %Crawl{rows: []}} = Sync.crawl(@credentials)
+      assert {:ok, %Crawl{rows: []}} = Sync.crawl(credentials())
       assert [{:open, [[]]}, {:login, _} | _rest] = calls()
     end
 
@@ -582,7 +587,7 @@ defmodule IkeEmails.Bank.SyncTest do
       for answers <- scenarios do
         seen = inspect({run(answers), calls()})
 
-        for secret <- [@credentials.username, @credentials.password, @iban] do
+        for secret <- ["sentinel-user", "sentinel-password", @iban] do
           refute seen =~ secret
         end
       end

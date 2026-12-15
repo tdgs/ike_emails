@@ -58,10 +58,6 @@ defmodule IkeEmails.Chrome.SecretTest do
       end
     end
 
-    # `@derive {Inspect, except: ...}` is not used when the struct is inspected as the map
-    # it is, as it is for `Secret`, whose string is in a function. Not fixed here: the
-    # struct is not of this test
-    @tag skip: "Credentials shows its fields when inspected with structs: false"
     test "shows nothing of a bank login when the struct is inspected as a map" do
       credentials = credentials()
 
@@ -100,11 +96,7 @@ defmodule IkeEmails.Chrome.SecretTest do
   end
 
   defp credentials do
-    %IkeEmails.Bank.Credentials{
-      username: "SENT-user-Ω",
-      password: "SENT-pass-Ω",
-      iban: "SENT-iban-Ω"
-    }
+    IkeEmails.Bank.Credentials.new("SENT-user-Ω", "SENT-pass-Ω", "SENT-iban-Ω")
   end
 
   defp never_matches(credentials) when map_size(credentials) == 0, do: credentials

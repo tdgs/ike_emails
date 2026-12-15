@@ -14,6 +14,7 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
   use IkeEmailsWeb, :live_view
 
   alias IkeEmails.Settings
+  alias IkeEmailsWeb.BankSync
 
   @impl true
   def mount(_params, _session, socket) do
@@ -21,6 +22,8 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
      socket
      |> assign(:page_title, "Settings")
      |> assign(:token_error, nil)
+     |> BankSync.init()
+     |> assign(bank_edit: false, bank_save_error: nil, bank_attempt: 0)
      |> assign_settings()}
   end
 
@@ -80,6 +83,55 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
      |> assign_settings()}
   end
 
+  def handle_event("bank:" <> event, params, socket), do: BankSync.event(event, params, socket)
+
+  def handle_event("edit_bank", _, socket),
+    do: {:noreply, assign(socket, bank_edit: true, bank_save_error: nil)}
+
+  def handle_event("cancel_bank", _, socket),
+    do: {:noreply, assign(socket, bank_edit: false, bank_save_error: nil)}
+
+  def handle_event("save_bank", params, socket) do
+    result =
+      Settings.set_bank_credentials(socket.assigns.current_scope, params, params["password"])
+
+    bank_changed(socket, result, "Bank credentials saved.")
+  end
+
+  def handle_event("clear_bank", _, socket) do
+    result = Settings.clear_bank_credentials(socket.assigns.current_scope)
+    bank_changed(socket, result, "Bank credentials removed.")
+  end
+
+  @impl true
+  def handle_info({:bank, event}, socket) do
+    socket = BankSync.refresh(socket)
+
+    socket =
+      if event == :configured or socket.assigns.bank_status.run_id != nil do
+        assign(socket, bank_edit: false, bank_save_error: nil)
+      else
+        socket
+      end
+
+    {:noreply, socket}
+  end
+
+  defp bank_changed(socket, :ok, message) do
+    {:noreply,
+     socket
+     |> assign(bank_edit: false, bank_save_error: nil)
+     |> BankSync.refresh()
+     |> put_flash(:info, message)}
+  end
+
+  defp bank_changed(socket, {:error, reason}, _) do
+    {:noreply,
+     socket
+     |> update(:bank_attempt, &(&1 + 1))
+     |> assign(:bank_save_error, BankSync.error(reason))}
+  end
+
   defp token_error_message(:invalid_password), do: "That password is not right."
 
   defp token_error_message(:invalid_token),
@@ -93,7 +145,7 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
     <Layouts.app flash={@flash} current_scope={@current_scope} active={:settings}>
       <.header>
         Settings
-        <:subtitle>Who you are, and where your invoices are issued.</:subtitle>
+        <:subtitle>Manage your business, Elorus and bank account.</:subtitle>
       </.header>
 
       <section class="rounded-2xl bg-base-100 p-6 ring-1 ring-base-300">
@@ -231,6 +283,138 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
           <.button id="save-elorus-token" class="btn btn-primary" phx-disable-with="Sealing...">
             <.icon name="hero-lock-closed" class="size-4" /> Save key
           </.button>
+        </.form>
+      </section>
+      <section
+        id="bank-account"
+        class="scroll-mt-6 space-y-4 rounded-2xl bg-base-100 p-6 ring-1 ring-base-300"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <.icon name="hero-building-library" class="size-5 text-primary" />
+            <h2 class="text-sm font-semibold uppercase tracking-wide text-base-content/70">
+              Alpha Bank
+            </h2>
+            <span
+              id="bank-account-status"
+              class="inline-flex items-center gap-1 rounded-full bg-base-content/5 px-2.5 py-1 text-xs font-medium"
+            >
+              <.icon
+                name={if @bank_configured, do: "hero-lock-closed", else: "hero-lock-open"}
+                class="size-3.5"
+              />
+              {if @bank_configured, do: "Login saved", else: "Not connected"}
+            </span>
+          </div>
+          <BankSync.button_control
+            :if={@bank_configured && !@bank_edit}
+            configured={true}
+            status={@bank_status}
+          />
+        </div>
+        <p class="text-sm leading-6 text-base-content/70">
+          Your username, password and IBAN are encrypted together. Enter your application password for each sync.
+          Saving your login does not contact the bank.
+        </p>
+        <BankSync.panel
+          attempt={@sync_attempt}
+          status={@bank_status}
+          dialog={@bank_dialog}
+          error={@bank_error}
+          form={@bank_form}
+        />
+        <div
+          :if={@bank_configured && !@bank_edit}
+          class="flex flex-wrap gap-4 border-t border-base-content/10 pt-4"
+        >
+          <button
+            id="replace-bank"
+            type="button"
+            phx-click="edit_bank"
+            disabled={@bank_status.run_id != nil}
+            class="cursor-pointer text-sm font-medium text-primary transition hover:underline disabled:opacity-50"
+          >
+            Replace credentials
+          </button>
+          <button
+            id="remove-bank"
+            type="button"
+            phx-click="clear_bank"
+            disabled={@bank_status.run_id != nil}
+            class="cursor-pointer text-sm font-medium text-error transition hover:underline disabled:opacity-50"
+            data-confirm="Remove the saved bank login? Imported transactions and statements will be kept."
+          >
+            Remove credentials
+          </button>
+        </div>
+        <p :if={@bank_save_error} id="bank-save-error" role="alert" class="text-sm text-error">
+          {@bank_save_error}
+        </p>
+        <.form
+          :if={!@bank_configured || @bank_edit}
+          for={@bank_form}
+          id="bank-credentials-form"
+          method="post"
+          phx-submit="save_bank"
+          autocomplete="off"
+        >
+          <div id={"bank-inputs-#{@bank_attempt}"} class="grid gap-x-4 sm:grid-cols-2">
+            <.input
+              field={@bank_form[:bank_username]}
+              id="bank-username"
+              label="Alpha Bank username"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+            <.input
+              field={@bank_form[:bank_password]}
+              id="bank-password"
+              type="password"
+              label="Alpha Bank password"
+              autocomplete="off"
+              required
+            />
+            <.input
+              field={@bank_form[:iban]}
+              id="bank-iban"
+              label="IBAN"
+              autocomplete="off"
+              placeholder="GR…"
+              spellcheck="false"
+              required
+            />
+            <.input
+              field={@bank_form[:password]}
+              id="bank-app-password"
+              type="password"
+              label="Application password"
+              autocomplete="current-password"
+              required
+            />
+          </div>
+          <p :if={@bank_edit} class="mb-3 text-sm text-base-content/70">
+            Use the same account. Existing transactions and statements stay in your books.
+          </p>
+          <div class="flex items-center gap-4">
+            <button
+              type="submit"
+              id="save-bank"
+              phx-disable-with="Saving…"
+              class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-content transition hover:brightness-110 disabled:opacity-60"
+            >
+              <.icon name="hero-lock-closed" class="size-4" /> Save credentials
+            </button>
+            <button
+              :if={@bank_edit}
+              id="cancel-bank-edit"
+              type="button"
+              phx-click="cancel_bank"
+              class="cursor-pointer text-sm hover:underline"
+            >
+              Cancel
+            </button>
+          </div>
         </.form>
       </section>
     </Layouts.app>

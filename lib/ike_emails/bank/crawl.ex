@@ -24,6 +24,7 @@ defmodule IkeEmails.Bank.Crawl do
 
   defstruct rows: [],
             statement: nil,
+            statement_status: :not_requested,
             details_failed: 0,
             skipped: [],
             rejected: [],
@@ -44,6 +45,7 @@ defmodule IkeEmails.Bank.Crawl do
   @type t :: %__MODULE__{
           rows: [row()],
           statement: nil | %{month: String.t(), file_name: String.t(), pdf: binary()},
+          statement_status: :not_requested | :unavailable | :downloaded | :failed,
           details_failed: non_neg_integer(),
           skipped: [String.t()],
           rejected: [String.t()],
