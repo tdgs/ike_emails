@@ -20,6 +20,52 @@ if System.get_env("PHX_SERVER") do
   config :ike_emails, IkeEmailsWeb.Endpoint, server: true
 end
 
+# MCP tokens use a stable signing key independent of the browser and crawler.
+if config_env() == :test or System.get_env("MCP_ENABLED") == "true" do
+  {origin, pem} =
+    if config_env() == :test do
+      key = :public_key.generate_key({:namedCurve, :secp256r1})
+
+      {"https://www.example.com",
+       :public_key.pem_encode([:public_key.pem_entry_encode(:ECPrivateKey, key)])}
+    else
+      host = System.fetch_env!("PHX_HOST")
+
+      pem =
+        case System.get_env("MCP_SIGNING_KEY_BASE64") do
+          key when is_binary(key) ->
+            case Base.decode64(key) do
+              {:ok, pem} when byte_size(pem) > 0 ->
+                try do
+                  Attesto.Key.signing_jwk(pem)
+                  pem
+                rescue
+                  _ ->
+                    raise ArgumentError,
+                          "invalid MCP_SIGNING_KEY_BASE64: expected a base64-encoded private signing key PEM."
+                end
+
+              _ ->
+                raise """
+                environment variable MCP_SIGNING_KEY_BASE64 is missing, empty, or invalid.
+                Generate one with: openssl ecparam -genkey -name prime256v1 -noout | openssl base64 -A
+                """
+            end
+
+          _ ->
+            raise """
+            environment variable MCP_SIGNING_KEY_BASE64 is missing, empty, or invalid.
+            Generate one with: openssl ecparam -genkey -name prime256v1 -noout | openssl base64 -A
+            """
+        end
+
+      {"https://" <> host, pem}
+    end
+
+  config :attesto, Attesto.Keystore.Static, signing_pem: pem
+  config :ike_emails, :mcp_origin, origin
+end
+
 # Reading the PDF of an invoice with a language model is optional: without
 # AI_MODEL the feature is off. AI_MODEL is a provider and a model, such as
 # anthropic:claude-sonnet-5-5 or openai:gpt-5, and the provider's own API key

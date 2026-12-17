@@ -7,6 +7,8 @@
 # General application configuration
 import Config
 
+config :attesto_phoenix, otp_app: :ike_emails, repo: IkeEmails.Repo
+
 config :ike_emails,
   ecto_repos: [IkeEmails.Repo],
   generators: [timestamp_type: :utc_datetime]
@@ -25,7 +27,17 @@ config :ike_emails, IkeEmailsWeb.Endpoint,
 # What is left out of the logs: the values of the params with these in their name.
 # Keep sensitive field names at the top level of the Elorus and bank forms.
 # This lets Phoenix filter both parsed fields and the encoded form in crash reports.
-config :phoenix, :filter_parameters, ["password", "token", "bank_username", "iban"]
+config :phoenix, :filter_parameters, [
+  "password",
+  "token",
+  "bank_username",
+  "iban",
+  "code",
+  "view",
+  "resume",
+  "state",
+  "assertion"
+]
 
 # Invoice PDFs are stored in S3 (SeaweedFS locally, see compose.yaml)
 config :ike_emails, IkeEmails.Storage, adapter: IkeEmails.Storage.S3

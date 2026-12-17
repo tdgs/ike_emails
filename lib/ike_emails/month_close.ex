@@ -33,8 +33,9 @@ defmodule IkeEmails.MonthClose do
 
   @doc """
   Runs the agent for the open transactions of the month of the user: the ones
-  with no invoice that are not marked as needing none. What it proposes replaces
-  the proposals of the month. A run that fails leaves the ones it did not replace.
+  with no invoice that are not marked as needing none. A run replaces previous
+  month-close proposals but leaves suggestions from connected assistants for
+  review. A failed run leaves the proposals it did not replace.
   The proposals to import from Elorus are also left while Elorus is locked, as
   they cannot be made again.
 
@@ -64,7 +65,14 @@ defmodule IkeEmails.MonthClose do
 
   defp run_month(scope, month) do
     transactions = Banking.list_transactions_for_month(scope, month.year, month.month)
-    open = Enum.filter(transactions, &(Banking.status(&1) in [:missing, :income]))
+
+    open =
+      Enum.filter(
+        transactions,
+        &(Banking.status(&1) in [:missing, :income] and
+            not match?(%Proposal{connection_id: id} when not is_nil(id), &1.proposal))
+      )
+
     unlocked? = Elorus.Connection.unlocked?(scope)
 
     skipped? =
@@ -84,7 +92,7 @@ defmodule IkeEmails.MonthClose do
 
     Repo.delete_all(
       from p in Proposal,
-        where: p.transaction_id in ^ids,
+        where: p.transaction_id in ^ids and is_nil(p.connection_id),
         where: type(^unlocked?, :boolean) or p.kind != :import_elorus
     )
   end
@@ -105,7 +113,25 @@ defmodule IkeEmails.MonthClose do
     |> Repo.insert(
       # The new proposal has an id of its own, so that an Approve of the one that is
       # replaced, from a page that still shows it, finds nothing
-      on_conflict: {:replace_all_except, [:inserted_at]},
+      on_conflict:
+        from(p in Proposal,
+          where: is_nil(p.connection_id),
+          update: [
+            set: [
+              id: fragment("EXCLUDED.id"),
+              kind: fragment("EXCLUDED.kind"),
+              invoice_id: fragment("EXCLUDED.invoice_id"),
+              elorus_invoice: fragment("EXCLUDED.elorus_invoice"),
+              note: fragment("EXCLUDED.note"),
+              rationale: fragment("EXCLUDED.rationale"),
+              updated_at: fragment("EXCLUDED.updated_at")
+            ]
+          ]
+        ),
+      # The filtered update does not return a row when an assistant proposal wins
+      # the race after the open transactions were read. Treat that stale row as
+      # already handled instead of aborting the run.
+      allow_stale: true,
       conflict_target: :transaction_id
     )
   end
@@ -126,13 +152,42 @@ defmodule IkeEmails.MonthClose do
   `IkeEmails.Invoicing.attach/3`, `IkeEmails.Invoicing.import_elorus_invoice/3` or
   `IkeEmails.Banking.mark_no_invoice/3`, and then the proposal stays.
   """
-  def approve(%Scope{} = scope, %Proposal{} = proposal) do
+  def approve(%Scope{} = scope, %Proposal{kind: :import_elorus} = proposal) do
+    # Leave the external download outside the transaction.
     Scope.authorize!(scope, proposal)
     transaction = Banking.get_transaction!(scope, proposal.transaction_id)
 
     with :ok <- carry_out(scope, proposal, transaction) do
       reject(scope, proposal)
     end
+  end
+
+  def approve(%Scope{} = scope, %Proposal{} = proposal) do
+    Scope.authorize!(scope, proposal)
+
+    # A browser and a connected assistant can act on the same proposal.
+    # Claim the exact row after locking the transaction. Failure restores it.
+    result =
+      Repo.transact(fn ->
+        transaction =
+          Banking.lock_transaction!(scope, proposal.transaction_id) |> Repo.preload(:invoices)
+
+        pending =
+          from p in Proposal, where: p.user_id == ^proposal.user_id and p.id == ^proposal.id
+
+        cond do
+          transaction.invoices != [] and proposal.kind == :no_invoice ->
+            {:error, :has_invoices}
+
+          Repo.delete_all(pending) == {0, nil} ->
+            {:error, :stale_proposal}
+
+          true ->
+            with :ok <- carry_out(scope, proposal, transaction), do: {:ok, :ok}
+        end
+      end)
+
+    with {:ok, :ok} <- result, do: :ok
   end
 
   defp carry_out(scope, %Proposal{kind: :attach} = proposal, transaction) do

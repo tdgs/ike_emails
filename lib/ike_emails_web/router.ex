@@ -13,6 +13,30 @@ defmodule IkeEmailsWeb.Router do
     plug :fetch_current_scope_for_user
   end
 
+  pipeline :oauth do
+    plug AttestoPhoenix.Plug.PutConfig, otp_app: :ike_emails
+  end
+
+  pipeline :oauth_browser do
+    plug AttestoPhoenix.Interaction.BrowserBinding
+  end
+
+  scope "/", AttestoPhoenix.Controller do
+    pipe_through :oauth
+    get "/.well-known/oauth-authorization-server", DiscoveryController, :show
+    get "/.well-known/jwks.json", JWKSController, :show
+    post "/oauth/register", RegistrationController, :create
+    post "/oauth/token", TokenController, :create
+    post "/oauth/revoke", RevocationController, :create
+  end
+
+  scope "/oauth" do
+    pipe_through [:browser, :require_authenticated_user, :oauth_browser, :oauth]
+    get "/authorize", AttestoPhoenix.Controller.AuthorizeController, :authorize
+    get "/consent", IkeEmailsWeb.ConsentController, :show
+    post "/consent", IkeEmailsWeb.ConsentController, :create
+  end
+
   pipeline :api do
     plug :accepts, ["json"]
   end
@@ -44,6 +68,7 @@ defmodule IkeEmailsWeb.Router do
       live "/transactions/:id/invoice", ReconciliationLive, :attach
 
       live "/invoices", InvoiceLive.Index, :index
+      live "/invoices/drafts/:id", InvoiceLive.Index, :draft
       live "/invoices/new", InvoiceLive.Index, :new
       live "/invoices/:id/edit", InvoiceLive.Index, :edit
 
@@ -53,6 +78,7 @@ defmodule IkeEmailsWeb.Router do
     end
 
     post "/transactions/export", TransactionExportController, :create
+    get "/invoices/drafts/:id/pdf", InvoicePdfController, :draft
     get "/invoices/:id/pdf", InvoicePdfController, :show
     get "/statements/:id/pdf", StatementPdfController, :show
     get "/reports/:month", MonthReportController, :show

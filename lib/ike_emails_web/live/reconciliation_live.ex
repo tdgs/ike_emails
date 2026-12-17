@@ -401,6 +401,8 @@ defmodule IkeEmailsWeb.ReconciliationLive do
   end
 
   # The panel of a transaction that is money in is where Elorus is unlocked
+  defp approve_error_message(:stale_proposal), do: "This proposal is no longer pending."
+
   defp approve_error_message(:locked),
     do: "Unlock Elorus first: open the panel of an income transaction and enter your password."
 
@@ -1265,6 +1267,13 @@ defmodule IkeEmailsWeb.ReconciliationLive do
       <.icon name="hero-sparkles" class="size-4 shrink-0 text-primary" />
       <div class="min-w-0 flex-1 basis-64">
         <div class="flex flex-wrap items-center gap-x-2">
+          <span
+            :if={@proposal.connection}
+            class="text-xs font-medium text-primary"
+            id={"source-#{@proposal.id}"}
+          >
+            Proposed by {@proposal.connection.name}
+          </span>
           <%= case @proposal.kind do %>
             <% :attach -> %>
               <span class="font-medium">Attach {@proposal.invoice.issuer_name}</span>

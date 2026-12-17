@@ -50,6 +50,9 @@ deploy_timeout: 60
 env:
   clear:
     PHX_HOST: <%= ENV.fetch("APP_HOST") %>
+<% if ENV["MCP_ENABLED"] == "true" %>
+    MCP_ENABLED: "true"
+<% end %>
     POOL_SIZE: "10"
     # The Elorus API keys that are unlocked are in the memory of the server, and
     # a crash dump of the VM would hold them: it is not written
@@ -70,6 +73,9 @@ env:
     # Seals the Elorus API keys of the users, which are in the database. Without it
     # the container does not start, and a new one makes them enter their keys again
     - SETTINGS_ENCRYPTION_KEY
+<% if ENV["MCP_ENABLED"] == "true" %>
+    - MCP_SIGNING_KEY_BASE64
+<% end %>
     - DATABASE_URL
     - AWS_ACCESS_KEY_ID
     - AWS_SECRET_ACCESS_KEY
