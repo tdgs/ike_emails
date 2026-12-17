@@ -40,33 +40,38 @@ defmodule IkeEmails.MCP.Operations do
       Repo.transact(
         fn ->
           # Serialize duplicate calls across sessions before reading the receipt.
-          grant = Repo.one!(from g in OAuth.active(c.id), lock: "FOR UPDATE")
+          try do
+            grant = Repo.one!(from g in OAuth.active(c.id), lock: "FOR UPDATE")
 
-          case Repo.get_by(Event, connection_id: grant.id, key_hash: key) do
-            %Event{request_hash: ^hash, receipt: receipt} ->
-              {:ok, receipt}
-
-            %Event{} ->
-              {:error, :key_reused}
-
-            nil ->
-              with {:ok, receipt, path} <- edit(scope, grant, name, args) do
-                Repo.insert!(%Event{
-                  connection_id: grant.id,
-                  key_hash: key,
-                  request_hash: hash,
-                  operation: name,
-                  outcome: "saved",
-                  path: path,
-                  receipt: receipt
-                })
-
-                Repo.update_all(from(g in Connection, where: g.id == ^c.id),
-                  set: [last_used_at: MCP.now()]
-                )
-
+            case Repo.get_by(Event, connection_id: grant.id, key_hash: key) do
+              %Event{request_hash: ^hash, receipt: receipt} ->
                 {:ok, receipt}
-              end
+
+              %Event{} ->
+                {:error, :key_reused}
+
+              nil ->
+                with {:ok, receipt, path} <- edit(scope, grant, name, args) do
+                  Repo.insert!(%Event{
+                    connection_id: grant.id,
+                    key_hash: key,
+                    request_hash: hash,
+                    operation: name,
+                    outcome: "saved",
+                    path: path,
+                    receipt: receipt
+                  })
+
+                  Repo.update_all(from(g in Connection, where: g.id == ^c.id),
+                    set: [last_used_at: MCP.now()]
+                  )
+
+                  {:ok, receipt}
+                end
+            end
+          rescue
+            Ecto.NoResultsError -> {:error, :not_found}
+            Ecto.StaleEntryError -> {:error, :stale_version}
           end
         end,
         timeout: 60_000

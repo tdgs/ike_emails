@@ -192,9 +192,24 @@ defmodule IkeEmailsWeb.MCPTest do
     token = grant(scope, "read")
     assert length(tools(token)) == 10
 
-    assert %{"error" => _} =
-             rpc(token, "tools/call", %{"name" => "mark_no_invoice", "arguments" => %{}})
-             |> json_response(200)
+    %{"version" => version} = call(token, "get_transaction", %{transaction_id: t.id})
+    [connection] = MCP.connections(scope)
+
+    assert {:error, :forbidden} =
+             MCP.Operations.call(
+               %{id: connection.id, user_id: scope.user.id, client_id: connection.client_id},
+               ["ledger:write"],
+               "mark_no_invoice",
+               %{
+                 "transaction_id" => t.id,
+                 "version" => version,
+                 "note" => "Tax",
+                 "idempotency_key" => Ecto.UUID.generate()
+               },
+               true
+             )
+
+    refute IkeEmails.Banking.get_transaction!(scope, t.id).no_invoice
 
     assert %{"error" => "not_found"} = call(token, "get_transaction", %{transaction_id: other.id})
     assert %{"id" => id, "version" => _} = call(token, "get_transaction", %{transaction_id: t.id})
@@ -243,6 +258,24 @@ defmodule IkeEmailsWeb.MCPTest do
 
     assert %{"error" => "key_reused"} =
              edit(token, "propose_invoice_match", %{params | rationale: "changed"})
+
+    %{"items" => [%{"version" => pv}]} = call(token, "list_proposals", %{month: "2026-10"})
+    [connection] = MCP.connections(s)
+
+    assert {:error, :forbidden} =
+             MCP.Operations.call(
+               %{id: connection.id, user_id: s.user.id, client_id: connection.client_id},
+               ["ledger:write"],
+               "approve_proposal",
+               %{
+                 "proposal_id" => id,
+                 "version" => pv,
+                 "idempotency_key" => Ecto.UUID.generate()
+               },
+               true
+             )
+
+    assert IkeEmails.Banking.get_transaction!(s, t.id).invoices == []
 
     assert %{"items" => [%{"version" => pv, "source" => "Codex"}]} =
              call(token, "list_proposals", %{month: "2026-10"})

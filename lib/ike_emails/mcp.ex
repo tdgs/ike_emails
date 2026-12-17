@@ -72,18 +72,29 @@ defmodule IkeEmails.MCP do
 
   def revoke(scope, id) do
     with {:ok, id} <- Ecto.UUID.cast(id),
-         {1, _} <-
-           Repo.update_all(
-             from(c in Connection,
-               where: c.id == ^id and c.user_id == ^Scope.user_id(scope) and is_nil(c.revoked_at)
-             ),
-             set: [revoked_at: now()]
-           ) do
-      AttestoPhoenix.Revocation.revoke_subject(
-        AttestoPhoenix.Config.from_otp_app(:ike_emails),
-        "mcp_" <> id
-      )
+         {:ok, :ok} <-
+           Repo.transaction(fn ->
+             case Repo.update_all(
+                    from(c in Connection,
+                      where:
+                        c.id == ^id and c.user_id == ^Scope.user_id(scope) and
+                          is_nil(c.revoked_at)
+                    ),
+                    set: [revoked_at: now()]
+                  ) do
+               {1, _} ->
+                 case AttestoPhoenix.Revocation.revoke_subject(
+                        AttestoPhoenix.Config.from_otp_app(:ike_emails),
+                        "mcp_" <> id
+                      ) do
+                   {:ok, _counts} -> :ok
+                   _ -> Repo.rollback(:error)
+                 end
 
+               _ ->
+                 Repo.rollback(:error)
+             end
+           end) do
       :ok
     else
       _ -> :error

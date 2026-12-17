@@ -128,6 +128,10 @@ defmodule IkeEmails.MonthClose do
             ]
           ]
         ),
+      # The filtered update does not return a row when an assistant proposal wins
+      # the race after the open transactions were read. Treat that stale row as
+      # already handled instead of aborting the run.
+      allow_stale: true,
       conflict_target: :transaction_id
     )
   end

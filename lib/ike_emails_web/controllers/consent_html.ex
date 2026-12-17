@@ -49,14 +49,21 @@ defmodule IkeEmailsWeb.ConsentHTML do
             You can revoke access in Settings. Signing out leaves this connection active.
           </p>
           <div class="flex justify-end gap-3">
-            <.button id="mcp-deny" name="decision" value="deny">Deny</.button>
             <.button
               id="mcp-allow"
               name="decision"
               value="allow"
-              class="rounded-lg bg-primary px-4 py-2 text-primary-content hover:opacity-90"
+              class="order-2 rounded-lg bg-primary px-4 py-2 text-primary-content hover:opacity-90"
             >
               Connect
+            </.button>
+            <.button
+              id="mcp-deny"
+              name="decision"
+              value="deny"
+              class="btn btn-primary btn-soft order-1"
+            >
+              Deny
             </.button>
           </div>
         </.form>

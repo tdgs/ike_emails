@@ -32,6 +32,8 @@ defmodule IkeEmails.Repo.Migrations.CreateMcp do
       add :connection_id, references(:mcp_connections, type: :uuid, on_delete: :nilify_all)
     end
 
+    create index(:proposals, [:connection_id])
+
     create table(:mcp_drafts) do
       add :connection_id, references(:mcp_connections, type: :uuid, on_delete: :delete_all),
         null: false

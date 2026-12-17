@@ -30,7 +30,36 @@ if config_env() == :test or System.get_env("MCP_ENABLED") == "true" do
        :public_key.pem_encode([:public_key.pem_entry_encode(:ECPrivateKey, key)])}
     else
       host = System.fetch_env!("PHX_HOST")
-      {"https://" <> host, Base.decode64!(System.fetch_env!("MCP_SIGNING_KEY_BASE64"))}
+
+      pem =
+        case System.get_env("MCP_SIGNING_KEY_BASE64") do
+          key when is_binary(key) ->
+            case Base.decode64(key) do
+              {:ok, pem} when byte_size(pem) > 0 ->
+                try do
+                  Attesto.Key.signing_jwk(pem)
+                  pem
+                rescue
+                  _ ->
+                    raise ArgumentError,
+                          "invalid MCP_SIGNING_KEY_BASE64: expected a base64-encoded private signing key PEM."
+                end
+
+              _ ->
+                raise """
+                environment variable MCP_SIGNING_KEY_BASE64 is missing, empty, or invalid.
+                Generate one with: openssl ecparam -genkey -name prime256v1 -noout | openssl base64 -A
+                """
+            end
+
+          _ ->
+            raise """
+            environment variable MCP_SIGNING_KEY_BASE64 is missing, empty, or invalid.
+            Generate one with: openssl ecparam -genkey -name prime256v1 -noout | openssl base64 -A
+            """
+        end
+
+      {"https://" <> host, pem}
     end
 
   config :attesto, Attesto.Keystore.Static, signing_pem: pem

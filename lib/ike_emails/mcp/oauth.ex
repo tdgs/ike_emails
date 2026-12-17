@@ -121,13 +121,26 @@ defmodule IkeEmails.MCP.OAuth do
     end
   end
 
-  def authorize(client, requested) do
+  def authorize(client, requested) when is_list(requested) do
     selected = if requested == [], do: ["ledger:read"], else: requested
+    normalized = normalize_scopes(selected)
 
-    if "ledger:read" in selected and selected -- client.scopes == [] and
-         selected -- (scopes() ++ ["offline_access"]) == [],
-       do: {:ok, selected},
+    if selected == Enum.uniq(selected) and normalized -- client.scopes == [] and
+         selected -- (scopes() ++ ["offline_access"]) == [] and
+         cumulative_scopes?(normalized),
+       do: {:ok, normalized},
        else: {:error, :invalid_scope}
+  end
+
+  def authorize(_, _), do: {:error, :invalid_scope}
+
+  defp normalize_scopes(selected) do
+    Enum.filter(scopes() ++ ["offline_access"], &(&1 in selected))
+  end
+
+  defp cumulative_scopes?(selected) do
+    levels = Enum.filter(scopes(), &(&1 in selected))
+    levels != [] and levels == Enum.take(scopes(), length(levels))
   end
 
   def connect(user_id, client_id, scopes) do

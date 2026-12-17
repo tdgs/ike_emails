@@ -308,11 +308,14 @@ defmodule IkeEmails.Invoicing do
 
       if Map.take(current, fields) != Map.take(invoice, fields) do
         {:error,
-         Ecto.Changeset.add_error(
-           change_invoice(invoice, attrs),
-           :issuer_name,
-           "This invoice changed. Reload before editing."
-         )}
+         %{
+           Ecto.Changeset.add_error(
+             change_invoice(invoice, attrs),
+             :issuer_name,
+             "This invoice changed. Reload before editing."
+           )
+           | action: :update
+         }}
       else
         current
         |> Invoice.with_amount_input()
