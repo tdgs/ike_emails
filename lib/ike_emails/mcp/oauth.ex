@@ -25,6 +25,7 @@ defmodule IkeEmails.MCP.OAuth do
       issuer: MCP.origin(),
       audience: MCP.origin() <> "/mcp",
       repo: Repo,
+      trusted_proxies: ["172.16.0.0/12"],
       keystore: Attesto.Keystore.Static,
       principal_kinds: [
         Attesto.PrincipalKind.new("connection", "mcp_",
