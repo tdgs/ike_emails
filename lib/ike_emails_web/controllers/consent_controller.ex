@@ -72,7 +72,8 @@ defmodule IkeEmailsWeb.ConsentController do
       levels = Enum.take_while(OAuth.levels(), fn {_, s} -> s in pending.request.scope end)
 
       conn
-      |> put_resp_header("referrer-policy", "no-referrer")
+      # Keep the view token out of Referer without turning the form POST's Origin into null.
+      |> put_resp_header("referrer-policy", "strict-origin")
       |> put_resp_header("cache-control", "no-store")
       |> render(:show,
         client: client,
@@ -120,5 +121,11 @@ defmodule IkeEmailsWeb.ConsentController do
   end
 
   def create(conn, _), do: invalid(conn)
-  defp invalid(conn), do: send_resp(conn, 400, "Invalid or expired consent request.")
+
+  defp invalid(conn) do
+    conn
+    |> put_resp_header("cache-control", "no-store")
+    |> put_status(:bad_request)
+    |> text("Invalid or expired consent request. Restart the connection from your MCP client.")
+  end
 end

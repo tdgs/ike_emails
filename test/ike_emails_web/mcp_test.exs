@@ -448,6 +448,26 @@ defmodule IkeEmailsWeb.MCPTest do
     assert rpc(token, "tools/list").status == 401
   end
 
+  test "consent preserves the browser origin and displays rejected requests as text" do
+    scope = user_scope_fixture()
+    {conn, view, _, _} = consent_request(scope.user)
+    assert get_resp_header(conn, "referrer-policy") == ["strict-origin"]
+
+    rejected =
+      conn
+      |> recycle()
+      |> https()
+      |> put_req_header("origin", "null")
+      |> post(@origin <> "/oauth/consent", %{
+        "view" => view,
+        "level" => "ledger:read",
+        "decision" => "allow"
+      })
+
+    assert text_response(rejected, 400) =~ "Restart the connection"
+    assert MCP.connections(scope) == []
+  end
+
   test "a failed password check and denied consent never create a grant" do
     s = user_scope_fixture()
     {conn, view, _, _} = consent_request(s.user)
