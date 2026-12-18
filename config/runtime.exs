@@ -82,9 +82,8 @@ end
 # is found in the settings of the project in Sentry. The release is the commit
 # that Kamal deployed. The tests never report.
 #
-# Every call to Elorus and to the language model is traced, so all the traces are
-# kept. Only those two make spans, see IkeEmails.Tracing. The spans are made with
-# OpenTelemetry, and Sentry's processor and sampler turn them into traces.
+# Keep all traces for MCP, Elorus and the language model. Sentry's processor
+# and sampler turn the OpenTelemetry spans from IkeEmails.Tracing into traces.
 sentry_dsn = System.get_env("SENTRY_DSN")
 
 if config_env() != :test and sentry_dsn not in [nil, ""] do

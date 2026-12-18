@@ -115,6 +115,13 @@ Explore, Agents) holds the provider, the model, the tokens, why it stopped and t
 of the PDF. Neither holds a header, a body, the prompt, the PDF or what was read from
 it. Sentry does not scrub traces, so a new attribute has to be safe to send.
 
+For MCP, look for `POST /mcp` and `PUT /mcp/upload` in Sentry. A tool call has a
+child span named `mcp.tools.call <name>` with the internal user id and whether it
+was a write. Check `mcp.outcome` on the child: a rejected tool call can still
+return HTTP 200. Timeouts, service failures and caught exceptions raise issues
+tagged `component:mcp`; routine refusals and invalid input do not. MCP monitoring
+omits arguments, results, PDF contents, credentials, client ids and exception text.
+
 ## Manual Alpha Bank sync
 
 Under **Settings → Alpha Bank**, save the myAlpha Web business username, password

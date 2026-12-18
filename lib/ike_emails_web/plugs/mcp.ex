@@ -2,43 +2,16 @@ defmodule IkeEmailsWeb.Plugs.MCP do
   @moduledoc "Run protected MCP requests before Plug.Parsers consumes their bodies."
   import Plug.Conn
   alias IkeEmails.MCP
-  alias MCP.{OAuth, Maintenance}
+  alias MCP.{OAuth, Maintenance, Monitoring}
   alias AttestoMCP.Server
   def init(opts), do: opts
 
   def call(%{request_path: path} = conn, _)
       when path in ["/mcp", "/.well-known/oauth-protected-resource/mcp", "/mcp/upload"] do
-    cond do
-      not MCP.enabled?() ->
-        send_resp(conn, 404, "") |> halt()
-
-      path == "/mcp/upload" ->
-        IkeEmailsWeb.InvoiceTransfer.call(conn) |> halt()
-
-      true ->
-        opts =
-          Server.Plug.init(
-            server: MCP,
-            path: "/mcp",
-            resource: "/mcp",
-            base_url: MCP.origin(),
-            auth:
-              {Server.Phoenix, :protected_resource_options,
-               [:ike_emails, [principal: {OAuth, :verify}]]},
-            max_body_bytes: 128_000,
-            max_message_bytes: 128_000,
-            default_scopes: ["ledger:read"],
-            scopes_supported: OAuth.scopes()
-          )
-
-        # The legacy SSE handler sets Connection: close for HTTP/1.
-        # HTTP/2 clients reject streams containing connection-specific headers.
-        conn =
-          if conn.method == "GET" and get_http_protocol(conn) == :"HTTP/2",
-            do: register_before_send(conn, &delete_resp_header(&1, "connection")),
-            else: conn
-
-        Server.Plug.call(conn, opts) |> halt()
+    if MCP.enabled?() do
+      Monitoring.http(conn, &dispatch/1) |> halt()
+    else
+      send_resp(conn, 404, "") |> halt()
     end
   end
 
@@ -56,6 +29,36 @@ defmodule IkeEmailsWeb.Plugs.MCP do
   end
 
   def call(conn, _), do: conn
+
+  defp dispatch(%{request_path: "/mcp/upload"} = conn),
+    do: IkeEmailsWeb.InvoiceTransfer.call(conn)
+
+  defp dispatch(conn) do
+    opts =
+      Server.Plug.init(
+        server: MCP,
+        path: "/mcp",
+        resource: "/mcp",
+        base_url: MCP.origin(),
+        context_builder: &Monitoring.context/1,
+        auth:
+          {Server.Phoenix, :protected_resource_options,
+           [:ike_emails, [principal: {OAuth, :verify}]]},
+        max_body_bytes: 128_000,
+        max_message_bytes: 128_000,
+        default_scopes: ["ledger:read"],
+        scopes_supported: OAuth.scopes()
+      )
+
+    # The legacy SSE handler sets Connection: close for HTTP/1.
+    # HTTP/2 clients reject streams containing connection-specific headers.
+    conn =
+      if conn.method == "GET" and get_http_protocol(conn) == :"HTTP/2",
+        do: register_before_send(conn, &delete_resp_header(&1, "connection")),
+        else: conn
+
+    Server.Plug.call(conn, opts)
+  end
 
   defp oauth(conn, registration?) do
     cond do

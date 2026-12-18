@@ -46,7 +46,7 @@ config :ike_emails, IkeEmails.Storage.S3,
   bucket: "ike-emails-invoices",
   region: "us-east-1"
 
-# The spans of the calls to Elorus and the language model go to Sentry, see
+# Spans for MCP, Elorus and the language model go to Sentry, see
 # config/runtime.exs. Without SENTRY_DSN they go nowhere, and OpenTelemetry does
 # not look for a collector on localhost.
 config :opentelemetry, traces_exporter: :none

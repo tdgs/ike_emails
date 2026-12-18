@@ -60,6 +60,7 @@ config :phoenix, :plug_init_mode, :runtime
 config :phoenix_live_view,
   enable_expensive_runtime_checks: true
 
-# The spans of the calls to Elorus and the language model are sent to the test that
-# makes them, see test/support/span_collector.ex
+# Capture issues and spans offline, see test/support/{sentry,span}_collector.ex.
+# Without test_mode the SDK skips before_send when the DSN is nil.
+config :sentry, test_mode: true, before_send: {IkeEmails.SentryCollector, :capture}
 config :opentelemetry, processors: [{:otel_simple_processor, %{}}]

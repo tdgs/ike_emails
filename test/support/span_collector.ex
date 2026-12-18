@@ -24,8 +24,8 @@ defmodule IkeEmails.SpanCollector do
 
   @doc """
   The next `count` spans that end, oldest first, as maps with `:name`, `:kind`,
-  `:attributes`, `:events`, `:span_id` and `:parent_span_id`. Fails if there are
-  fewer, and if there are more.
+  `:attributes`, `:events`, trace and span ids, and start and end times. Fails
+  if there are fewer, and if there are more.
   """
   def await_spans(count) do
     spans =
@@ -44,9 +44,11 @@ defmodule IkeEmails.SpanCollector do
       kind: kind,
       attributes: attributes,
       events: events,
+      trace_id: trace_id,
       span_id: span_id,
       parent_span_id: parent_span_id,
-      start_time: start_time
+      start_time: start_time,
+      end_time: end_time
     ) = record
 
     %{
@@ -54,9 +56,11 @@ defmodule IkeEmails.SpanCollector do
       kind: kind,
       attributes: :otel_attributes.map(attributes),
       events: :otel_events.list(events),
+      trace_id: trace_id,
       span_id: span_id,
       parent_span_id: parent_span_id,
-      start_time: start_time
+      start_time: start_time,
+      end_time: end_time
     }
   end
 

@@ -1,6 +1,6 @@
 defmodule IkeEmails.Tracing do
   @moduledoc """
-  Spans for the calls to the services outside, Elorus and the language model.
+  Spans for MCP requests and calls to Elorus and the language model.
   They are made with OpenTelemetry, which Sentry turns into traces when
   `SENTRY_DSN` is set (`config/runtime.exs`), and are dropped without it.
 
