@@ -1,7 +1,10 @@
 defmodule IkeEmailsWeb.MCPTest do
   use IkeEmailsWeb.ConnCase, async: false
+  alias AttestoMCP.Server
   alias IkeEmails.MCP
+  alias IkeEmails.MCP.Monitoring
   import IkeEmails.Fixtures
+  import IkeEmails.SpanCollector
 
   @origin "https://www.example.com"
   @resource @origin <> "/mcp"
@@ -181,6 +184,389 @@ defmodule IkeEmailsWeb.MCPTest do
     |> put_req_header("content-type", "application/pdf")
     |> put_req_header("authorization", "Bearer " <> ticket["upload_token"])
     |> put(ticket["upload_url"], pdf)
+  end
+
+  describe "MCP monitoring" do
+    setup :collect_spans
+
+    setup do
+      assert is_nil(Sentry.Config.dsn())
+      Process.register(self(), IkeEmails.SentryCollector)
+      :ok
+    end
+
+    test "correlates each call with its own grant even when the JSON-RPC id is reused" do
+      owner = user_scope_fixture()
+      other = user_scope_fixture()
+      tx = transaction_fixture(owner, %{description: "private-payment-marker"})
+      token = grant(owner, "read")
+      second = grant(other, "read")
+      [connection] = MCP.connections(owner)
+      refute_receive {:span, _}
+
+      assert length(tools(token)) == 10
+      assert %{"id" => id} = call(token, "get_transaction", %{transaction_id: tx.id})
+      assert id == tx.id
+      assert %{"error" => "not_found"} = call(second, "get_transaction", %{transaction_id: id})
+
+      assert %{"transactions" => []} =
+               call(token, "search_transactions", %{search: "secret-query"})
+
+      assert %{"error" => %{"code" => code}} =
+               rpc(token, "tools/call", %{
+                 "name" => "search_transactions",
+                 "arguments" => %{user_id: other.user.id}
+               })
+               |> json_response(200)
+
+      [list, first, read, next, rejected, search, query, invalid] = spans = await_spans(8)
+      assert list.name == "POST /mcp"
+
+      assert list.attributes == %{
+               "http.request.method" => "POST",
+               "url.path" => "/mcp",
+               "http.response.status_code" => 200,
+               "mcp.auth.outcome" => "ok",
+               "mcp.method" => "tools/list",
+               "mcp.outcome" => "ok"
+             }
+
+      assert_tool(first, read, owner, "get_transaction", false, "ok")
+      assert_tool(next, rejected, other, "get_transaction", false, "rejected", "not_found")
+      assert_tool(search, query, owner, "search_transactions", false, "ok")
+      refute first.trace_id == next.trace_id
+      assert invalid.attributes["mcp.outcome"] == "protocol_error"
+      assert invalid.attributes["mcp.protocol.error_code"] == code
+      refute Map.has_key?(invalid.attributes, "user.id")
+
+      assert_private(spans, [
+        "private-payment-marker",
+        "secret-query",
+        token,
+        second,
+        connection.id,
+        connection.client_id
+      ])
+
+      refute_received {:mcp_issue, _}
+    end
+
+    test "records retries separately without repeating a write or tracing the PDF or ticket" do
+      scope = user_scope_fixture()
+      token = grant(scope, "prepare")
+
+      args = %{
+        filename: "private-invoice.pdf",
+        fields: %{number: "private-invoice-number"},
+        idempotency_key: "private-retry-key"
+      }
+
+      ticket = edit(token, "prepare_invoice_upload", args)
+      assert ^ticket = edit(token, "prepare_invoice_upload", args)
+      assert [%{operation: "prepare_invoice_upload"}] = MCP.activity(scope, 1)
+      assert IkeEmails.Repo.aggregate(MCP.Draft, :count) == 1
+      pdf = pdf_fixture()
+      assert upload(ticket, "private-invalid-pdf").status == 422
+      assert upload(ticket, pdf).status == 200
+      assert upload(ticket, pdf).status == 403
+
+      [http, write, retry, repeated, invalid, uploaded, reused] = spans = await_spans(7)
+      assert_tool(http, write, scope, "prepare_invoice_upload", true, "ok")
+      assert_tool(retry, repeated, scope, "prepare_invoice_upload", true, "ok")
+      refute http.trace_id == retry.trace_id
+
+      for {span, status, outcome} <- [
+            {invalid, 422, "rejected"},
+            {uploaded, 200, "ok"},
+            {reused, 403, "refused"}
+          ] do
+        assert span.name == "PUT /mcp/upload"
+
+        assert span.attributes == %{
+                 "http.request.method" => "PUT",
+                 "url.path" => "/mcp/upload",
+                 "http.response.status_code" => status,
+                 "mcp.outcome" => outcome
+               }
+      end
+
+      assert_private(spans, [
+        token,
+        args.filename,
+        args.idempotency_key,
+        args.fields.number,
+        "private-invalid-pdf",
+        "test invoice",
+        ticket["upload_token"]
+      ])
+
+      refute_received {:mcp_issue, _}
+    end
+
+    test "discovery, invalid bearer and foreign origin are transport only" do
+      path = "/.well-known/oauth-protected-resource/mcp"
+      assert get(https(build_conn()), @origin <> path).status == 200
+      assert rpc("private-invalid-bearer", "tools/list").status == 401
+
+      conn =
+        json(build_conn())
+        |> put_req_header("origin", "https://foreign.example.org")
+        |> post("/mcp", "{}")
+
+      assert conn.status == 403
+      [discovery, auth, foreign] = spans = await_spans(3)
+      assert discovery.name == "GET " <> path
+      assert discovery.attributes["mcp.outcome"] == "ok"
+      assert auth.attributes["http.response.status_code"] == 401
+      assert auth.attributes["mcp.outcome"] == "refused"
+      assert auth.attributes["mcp.auth.refusal"] == "invalid_credentials"
+      assert auth.attributes["mcp.auth.outcome"] in ["invalid_token", "unauthenticated"]
+      assert foreign.attributes["mcp.outcome"] == "refused"
+      for span <- spans, do: refute(Map.has_key?(span.attributes, "user.id"))
+      assert_private(spans, ["private-invalid-bearer", "foreign.example.org"])
+      refute_received {:mcp_issue, _}
+    end
+
+    test "service failures produce issues, disconnects and cancellations do not leak into later requests" do
+      seed_context()
+
+      transport = fn path, status, events ->
+        Monitoring.http(Plug.Test.conn(:put, path), fn conn ->
+          for {suffix, meta} <- events do
+            :telemetry.execute([:attesto_mcp_server | suffix], %{count: 1}, meta)
+          end
+
+          send_resp(conn, status, "")
+        end)
+      end
+
+      transport.("/mcp/upload", 503, [])
+      transport.("/mcp", 401, [{[:auth, :policy_failure], %{}}])
+
+      transport.("/mcp", 500, [
+        {[:stream, :exception], %{}},
+        {[:protocol, :error], %{outcome: -32603}}
+      ])
+
+      transport.("/mcp", 500, [{[:protocol, :error], %{outcome: -32800}}])
+      transport.("/mcp", 200, [])
+
+      [upload, auth, delivery, cancelled, clean] = spans = await_spans(5)
+      assert upload.attributes["mcp.outcome"] == "server_error"
+      assert auth.attributes["mcp.outcome"] == "auth_failure"
+      assert delivery.attributes["mcp.outcome"] == "delivery_failed"
+      assert cancelled.attributes["mcp.outcome"] == "cancelled"
+      assert clean.attributes["mcp.outcome"] == "ok"
+      refute Map.has_key?(clean.attributes, "mcp.protocol.error_code")
+      assert Monitoring.context(build_conn()) == %{}
+      server_issue = assert_issue(upload, "server_error", %{})
+      auth_issue = assert_issue(auth, "auth_failure", %{})
+      assert_private([spans, server_issue, auth_issue], [])
+      refute_received {:mcp_issue, _}
+    end
+
+    test "escaping failures preserve the exception and clear request state without a second report" do
+      conn = Plug.Test.conn("PRIVATE-VERB", "/mcp?private-query")
+
+      assert_raise RuntimeError, "private-dispatch-error", fn ->
+        Monitoring.http(conn, fn _ -> raise "private-dispatch-error" end)
+      end
+
+      assert Monitoring.context(conn) == %{}
+      [span] = await_spans(1)
+      assert span.name == "OTHER /mcp"
+      assert span.attributes["mcp.outcome"] == "exception"
+      assert_private([span], ["PRIVATE-VERB", "private-query", "private-dispatch-error"])
+      refute_received {:mcp_issue, _}
+    end
+
+    test "caught handler errors report only safe frames once on the HTTP trace" do
+      scope = user_scope_fixture()
+      token = grant(scope, "read")
+      [connection] = MCP.connections(scope)
+
+      register_handler("raise_error", fn _ctx ->
+        seed_context()
+        :erlang.error(RuntimeError.exception("private-exception"), ["private-argument"])
+      end)
+
+      assert %{"error" => %{"code" => -32603}} =
+               rpc(token, "tools/call", %{"name" => "raise_error", "arguments" => %{}})
+               |> json_response(500)
+
+      [http, tool] = await_spans(2)
+      assert http.attributes["mcp.outcome"] == "internal_error"
+      assert http.attributes["mcp.protocol.error_code"] == -32603
+      assert tool.attributes["mcp.outcome"] == "exception"
+      assert tool.parent_span_id == http.span_id
+      assert tool.trace_id == http.trace_id
+      issue = assert_issue(http, "handler.error", %{id: scope.user.id}, "raise_error")
+      assert [%{stacktrace: %{frames: [_ | _] = frames}}] = issue.threads
+      assert Enum.all?(frames, &is_nil(&1.filename))
+
+      assert_private([http, tool, issue], [
+        token,
+        connection.client_id,
+        connection.id,
+        "private-exception",
+        "private-argument"
+      ])
+
+      refute_received {:mcp_issue, _}
+    end
+
+    test "returned failures are independent of HTTP success and rate limits are trace only" do
+      scope = user_scope_fixture()
+      token = grant(scope, "read")
+
+      for {code, outcome} <- [rate_limited: "rate_limited", storage_unavailable: "failure"] do
+        name = Atom.to_string(code)
+
+        register_handler(name, fn ctx ->
+          {:error, ^code} = Monitoring.result({:error, code})
+
+          {:ok,
+           Server.Result.tool_from_context(Server.Content.text(name), ctx,
+             is_error: true,
+             structured_content: %{"error" => name}
+           )}
+        end)
+
+        assert %{"error" => ^name} = call(token, name, %{})
+        [http, tool] = await_spans(2)
+        assert_tool(http, tool, scope, name, false, outcome, name)
+        if outcome == "failure", do: assert_issue(tool, name, %{id: scope.user.id}, name)
+        refute_received {:mcp_issue, _}
+      end
+    end
+
+    test "a killed worker leaves an attributed, completed timeout and one issue" do
+      assert :ok = Monitoring.attach()
+      scope = user_scope_fixture()
+      grant(scope, "read")
+      [connection] = MCP.connections(scope)
+      {:ok, principal} = MCP.OAuth.load("mcp_" <> connection.id)
+
+      register_handler("blocked", fn _ctx ->
+        receive do
+          :unblock -> :ok
+        end
+      end)
+
+      conn = Plug.Test.conn(:post, "/mcp") |> assign(:attesto_mcp_principal, principal)
+
+      Monitoring.http(conn, fn conn ->
+        assert %{"error" => %{"code" => -32603}} =
+                 Server.Test.call_tool(MCP, "blocked", %{},
+                   principal: principal,
+                   host_context: Monitoring.context(conn),
+                   scopes: ["ledger:read"],
+                   timeout: 100
+                 )
+
+        send_resp(conn, 500, "")
+      end)
+
+      [http] = await_spans(1)
+      assert http.end_time > http.start_time
+      assert http.attributes["mcp.outcome"] == "timeout"
+      assert http.attributes["mcp.tool.name"] == "blocked"
+      assert http.attributes["user.id"] == to_string(scope.user.id)
+      issue = assert_issue(http, "timeout", %{id: scope.user.id})
+      assert_private([http, issue], [connection.id, connection.client_id])
+      refute_received {:mcp_issue, _}
+    end
+  end
+
+  defp assert_tool(http, tool, scope, name, write?, outcome, code \\ nil) do
+    id = to_string(scope.user.id)
+    assert http.kind == :server
+    assert http.name == "POST /mcp"
+
+    assert http.attributes == %{
+             "http.request.method" => "POST",
+             "url.path" => "/mcp",
+             "http.response.status_code" => 200,
+             "mcp.method" => "tools/call",
+             "mcp.outcome" => "ok",
+             "mcp.auth.outcome" => "ok",
+             "mcp.tool.name" => name,
+             "user.id" => id
+           }
+
+    assert tool.kind == :internal
+    assert tool.name == "mcp.tools.call " <> name
+    assert tool.trace_id == http.trace_id
+    assert tool.parent_span_id == http.span_id
+    assert http.start_time <= tool.start_time
+    assert tool.start_time < tool.end_time
+    assert tool.end_time <= http.end_time
+
+    attrs = %{
+      "mcp.tool.name" => name,
+      "mcp.method" => "tools/call",
+      "mcp.write" => write?,
+      "mcp.outcome" => outcome,
+      "user.id" => id
+    }
+
+    assert tool.attributes == if(code, do: Map.put(attrs, "mcp.error_code", code), else: attrs)
+  end
+
+  defp register_handler(name, handler) do
+    definitions = MCP.Tools.definitions()
+
+    on_exit(:restore_catalog, fn ->
+      original = for {tool, definition} <- definitions, do: {:tool, tool, definition}
+      :ok = Server.replace_catalog(MCP, original)
+    end)
+
+    {_, base} = List.keyfind(definitions, "get_bank_sync_status", 0)
+
+    wrapped = fn _, ctx ->
+      Monitoring.tool(name, ctx.principal.user_id, false, fn -> handler.(ctx) end)
+    end
+
+    :ok = Server.register_tool(MCP, name, %{base | handler: wrapped})
+  end
+
+  defp assert_issue(span, reason, user, tool \\ nil) do
+    assert_receive {:mcp_issue, issue}
+    assert issue.level == :error
+    assert issue.message.formatted == "MCP failure: " <> reason
+    assert issue.fingerprint == ["mcp", reason, tool || "transport"]
+    tags = %{"component" => "mcp", "mcp.failure" => reason}
+    assert issue.tags == if(tool, do: Map.put(tags, "mcp.tool.name", tool), else: tags)
+    assert issue.user == user
+    assert issue.request == %Sentry.Interfaces.Request{}
+    assert issue.extra == %{}
+    assert issue.attachments == []
+    assert issue.breadcrumbs == []
+    assert issue.original_exception == nil
+    assert issue.contexts.trace.trace_id == hex_id(span.trace_id, 32)
+    assert issue.contexts.trace.span_id == hex_id(span.span_id, 16)
+    issue
+  end
+
+  defp hex_id(id, width),
+    do: id |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(width, "0")
+
+  defp seed_context do
+    Sentry.Context.set_user_context(%{id: -123, email: "private-context-email"})
+    Sentry.Context.set_request_context(%{url: "https://example.org/?private-context-token"})
+    Sentry.Context.set_tags_context(%{"private-context-tag" => "stale"})
+    Sentry.Context.set_extra_context(%{sql: "private-context-sql"})
+    Sentry.Context.add_breadcrumb(%{message: "private-context-breadcrumb"})
+
+    Sentry.Context.add_attachment(%Sentry.Attachment{
+      filename: "old.pdf",
+      data: "private-context-pdf"
+    })
+  end
+
+  defp assert_private(records, secrets) do
+    exported = everything(records)
+    for secret <- ["private-context-" | secrets], do: refute(exported =~ secret)
   end
 
   test "read permission is narrow, scoped and supports matching, searches and totals" do
@@ -547,6 +933,7 @@ defmodule IkeEmailsWeb.MCPTest do
 
   test "disabling MCP hides the UI and endpoints, including discovery", %{conn: conn} do
     import Phoenix.LiveViewTest
+    collect_spans(%{})
     scope = user_scope_fixture()
     origin = MCP.origin()
     on_exit(fn -> Application.put_env(:ike_emails, :mcp_origin, origin) end)
@@ -567,6 +954,7 @@ defmodule IkeEmailsWeb.MCPTest do
 
     {:ok, view, _} = conn |> log_in_user(scope.user) |> live("/settings")
     refute has_element?(view, "#connected-assistants")
+    refute_receive {:span, _}
   end
 
   test "authorization codes are bound to PKCE, the resource, and a single redemption" do
@@ -626,6 +1014,7 @@ defmodule IkeEmailsWeb.MCPTest do
   end
 
   test "a session negotiated by a native client stays bound to its grant" do
+    collect_spans(%{})
     s = user_scope_fixture()
     read = grant(s, "read")
     write = grant(s, "write")
@@ -667,5 +1056,15 @@ defmodule IkeEmailsWeb.MCPTest do
     assert %{"result" => %{"tools" => tools}} = send_rpc.(read, list) |> json_response(200)
     assert length(tools) == 10
     assert send_rpc.(write, list).status == 404
+
+    [init, notification, catalog, refused] = spans = await_spans(4)
+
+    assert Enum.map(
+             [init, notification, catalog, refused],
+             & &1.attributes["http.response.status_code"]
+           ) == [200, 202, 200, 404]
+
+    assert Enum.all?(spans, &(&1.name == "POST /mcp" and &1.kind == :server))
+    assert_private(spans, [session, read, write])
   end
 end

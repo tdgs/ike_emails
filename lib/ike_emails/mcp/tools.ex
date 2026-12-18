@@ -1,6 +1,6 @@
 defmodule IkeEmails.MCP.Tools do
   @moduledoc "Catalog and wire boundary. Financial records never cross this boundary as structs."
-  alias IkeEmails.MCP.{Maintenance, Operations}
+  alias IkeEmails.MCP.{Maintenance, Monitoring, Operations}
   alias AttestoMCP.Server.{Content, Result}
 
   @id %{"type" => "integer", "minimum" => 1, "maximum" => 9_007_199_254_740_991}
@@ -209,30 +209,32 @@ defmodule IkeEmails.MCP.Tools do
          "idempotentHint" => true
        },
        handler: fn args, ctx ->
-         result =
-           if Maintenance.allow?(ctx.principal.id, 120),
-             do: Operations.call(ctx.principal, scopes, name, args, write?),
-             else: {:error, :rate_limited}
+         Monitoring.tool(name, ctx.principal.user_id, write?, fn ->
+           result =
+             if Maintenance.allow?(ctx.principal.id, 120),
+               do: Operations.call(ctx.principal, scopes, name, args, write?),
+               else: {:error, :rate_limited}
 
-         case result do
-           {:ok, data} ->
-             json = Jason.encode!(data)
-
-             {:ok,
-              Result.tool_from_context(Content.text(json), ctx,
-                structured_content: Jason.decode!(json)
-              )}
-
-           {:error, code} ->
-             text = Atom.to_string(code)
-
-             {:ok,
-              Result.tool_from_context(Content.text(text), ctx,
-                is_error: true,
-                structured_content: %{"error" => text}
-              )}
-         end
+           result |> Monitoring.result() |> encode(ctx)
+         end)
        end
      }}
+  end
+
+  defp encode({:ok, data}, ctx) do
+    json = Jason.encode!(data)
+
+    {:ok,
+     Result.tool_from_context(Content.text(json), ctx, structured_content: Jason.decode!(json))}
+  end
+
+  defp encode({:error, code}, ctx) do
+    text = Atom.to_string(code)
+
+    {:ok,
+     Result.tool_from_context(Content.text(text), ctx,
+       is_error: true,
+       structured_content: %{"error" => text}
+     )}
   end
 end
