@@ -80,17 +80,18 @@ defmodule IkeEmailsWeb.InvoiceUpload do
   """
   def extract(%{assigns: %{extracting?: true}} = socket, _base), do: socket
 
-  def extract(socket, %Invoice{} = base) do
+  def extract(socket, source) do
     with {:configured, true} <- {:configured, InvoiceExtractor.configured?()},
-         {:ok, pdf} <- peek_pdf(socket) do
-      hints = hints(base)
+         {:ok, read_pdf, hints} <- prepare_extract(socket, source) do
       business = Settings.business(socket.assigns.current_scope)
 
       socket
       |> assign(:extract_error, nil)
       |> assign(:extracting?, true)
       |> start_async(:extract, fn ->
-        InvoiceExtractor.extract(pdf, hints: hints, business: business)
+        with {:ok, pdf} <- read_pdf.() do
+          InvoiceExtractor.extract(pdf, hints: hints, business: business)
+        end
       end)
     else
       {:configured, false} ->
@@ -101,7 +102,28 @@ defmodule IkeEmailsWeb.InvoiceUpload do
     end
   end
 
+  # An invoice is the form of a new one, whose PDF is in the upload of the
+  # LiveView; `{:stored, key}` is a PDF in the storage, read inside the task.
+  defp prepare_extract(socket, %Invoice{} = base) do
+    with {:ok, pdf} <- peek_pdf(socket), do: {:ok, fn -> {:ok, pdf} end, hints(base)}
+  end
+
+  defp prepare_extract(_socket, {:stored, key}) do
+    read = fn ->
+      with {:ok, pdf} <- Storage.fetch(key),
+           :ok <- Storage.check_pdf(pdf) do
+        {:ok, pdf}
+      else
+        _ -> {:error, :pdf_unavailable}
+      end
+    end
+
+    {:ok, read, %{}}
+  end
+
   @doc "What `handle_async(:extract, result, socket)` of the page does with the result."
+  def extract_result(%{assigns: %{extracting?: false}} = socket, _base, _result), do: socket
+
   def extract_result(socket, _base, {:ok, {:ok, found}}) when found == %{},
     do: extract_failed(socket, :invalid_response)
 
@@ -253,6 +275,9 @@ defmodule IkeEmailsWeb.InvoiceUpload do
   def extraction_error_message(:unauthorized), do: "The AI provider did not accept the API key."
   def extraction_error_message(:rate_limited), do: "The AI provider is busy. Try again soon."
   def extraction_error_message(:timeout), do: "The AI provider took too long. Try again."
+
+  def extraction_error_message(:pdf_unavailable),
+    do: "Could not read the stored PDF. Try again or fill in the form by hand."
 
   def extraction_error_message(:invalid_response),
     do: "The AI could not read this invoice. Fill it in by hand."
