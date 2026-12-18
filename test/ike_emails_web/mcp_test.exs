@@ -9,6 +9,7 @@ defmodule IkeEmailsWeb.MCPTest do
   @origin "https://www.example.com"
   @resource @origin <> "/mcp"
   @redirect "http://localhost:34123/callback"
+  @claude "https://claude.ai/api/mcp/auth_callback"
   @scopes "ledger:read ledger:prepare ledger:write offline_access"
 
   setup do
@@ -27,31 +28,28 @@ defmodule IkeEmailsWeb.MCPTest do
     |> post(@origin <> path, URI.encode_query(params))
   end
 
-  defp register(redirect) do
+  defp register(redirect, metadata \\ %{client_name: "Codex"}) do
+    params = %{
+      redirect_uris: List.wrap(redirect),
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"]
+    }
+
     json(build_conn())
-    |> post(
-      @origin <> "/oauth/register",
-      Jason.encode!(%{
-        client_name: "Codex",
-        redirect_uris: [redirect],
-        token_endpoint_auth_method: "none",
-        grant_types: ["authorization_code", "refresh_token"]
-      })
-    )
+    |> post(@origin <> "/oauth/register", Jason.encode!(Map.merge(params, metadata)))
   end
 
   defp query(conn),
     do: redirected_to(conn) |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
 
-  defp consent_request(user) do
-    %{"client_id" => id} = register(@redirect) |> json_response(201)
+  defp authorize(user, id, redirect, scopes \\ @scopes) do
     verifier = Base.url_encode64(:crypto.strong_rand_bytes(48), padding: false)
     challenge = Base.url_encode64(:crypto.hash(:sha256, verifier), padding: false)
 
     params = %{
       client_id: id,
-      redirect_uri: @redirect,
-      scope: @scopes,
+      redirect_uri: redirect,
+      scope: scopes,
       resource: @resource,
       response_type: "code",
       state: "abc",
@@ -65,6 +63,17 @@ defmodule IkeEmailsWeb.MCPTest do
       |> log_in_user(user)
       |> get(@origin <> "/oauth/authorize?" <> URI.encode_query(params))
 
+    {conn, verifier}
+  end
+
+  defp consent_request(
+         user,
+         redirect \\ @redirect,
+         metadata \\ %{client_name: "Codex"},
+         scopes \\ @scopes
+       ) do
+    %{"client_id" => id} = register(redirect, metadata) |> json_response(201)
+    {conn, verifier} = authorize(user, id, redirect, scopes)
     %{"view" => view} = query(conn)
     conn = conn |> recycle() |> https() |> get(@origin <> redirected_to(conn))
 
@@ -76,8 +85,8 @@ defmodule IkeEmailsWeb.MCPTest do
     {conn, view, id, verifier}
   end
 
-  defp code_params(user, level) do
-    {conn, view, id, verifier} = consent_request(user)
+  defp code_params(user, level, redirect \\ @redirect) do
+    {conn, view, id, verifier} = consent_request(user, redirect)
 
     conn =
       conn
@@ -92,20 +101,21 @@ defmodule IkeEmailsWeb.MCPTest do
       })
 
     conn = conn |> recycle() |> https() |> get(@origin <> redirected_to(conn))
+    assert [^redirect, _] = String.split(redirected_to(conn), "?", parts: 2)
     %{"code" => code, "state" => "abc"} = query(conn)
 
     %{
       grant_type: "authorization_code",
       code: code,
-      redirect_uri: @redirect,
+      redirect_uri: redirect,
       client_id: id,
       resource: @resource,
       code_verifier: verifier
     }
   end
 
-  defp tokens(user, level) do
-    params = code_params(user, level)
+  defp tokens(user, level, redirect \\ @redirect) do
+    params = code_params(user, level, redirect)
     {params.client_id, post_form("/oauth/token", params) |> json_response(200)}
   end
 
@@ -145,6 +155,126 @@ defmodule IkeEmailsWeb.MCPTest do
     assert metadata["code_challenge_methods_supported"] == ["S256"]
     assert register("https://example.org/callback").status == 400
     assert rpc(IkeEmailsWeb.ApiToken.generate(user_fixture()), "tools/list").status == 401
+  end
+
+  describe "Claude hosted connector" do
+    test "registers the exact public callback with default and web application types" do
+      for metadata <- [%{}, %{application_type: "web", client_name: "Claude"}] do
+        assert %{
+                 "client_id" => id,
+                 "redirect_uris" => [@claude],
+                 "token_endpoint_auth_method" => "none",
+                 "grant_types" => ["authorization_code", "refresh_token"]
+               } = register(@claude, metadata) |> json_response(201)
+
+        assert {:ok, client} = MCP.OAuth.client(id)
+        assert client.name == Map.get(metadata, :client_name, "Claude (hosted)")
+        refute MCP.OAuth.native?(client)
+      end
+    end
+
+    test "rejects mixed or inexact callbacks even when named Claude" do
+      for redirect <- [
+            [@claude, @redirect],
+            [@redirect, @claude],
+            "https://claude.ai.example.org/api/mcp/auth_callback",
+            "https://claude.ai:443/api/mcp/auth_callback",
+            "http://claude.ai/api/mcp/auth_callback",
+            @claude <> "/other",
+            @claude <> "?next=other",
+            @claude <> "#fragment"
+          ] do
+        assert register(redirect, %{client_name: "Claude"}).status == 400
+      end
+    end
+
+    test "rejects callback substitutions before consent and at code exchange" do
+      user = user_fixture()
+      %{"client_id" => id} = register(@claude) |> json_response(201)
+
+      for uri <- [@redirect, "https://claude.ai:443/api/mcp/auth_callback", @claude <> "/other"] do
+        {conn, _} = authorize(user, id, uri)
+        assert conn.status == 400
+        assert get_resp_header(conn, "location") == []
+      end
+
+      params = code_params(user, "ledger:read", @claude)
+      assert post_form("/oauth/token", %{params | redirect_uri: @redirect}).status == 400
+    end
+
+    test "the destination, not the supplied name, determines the warning and native port policy" do
+      user = user_fixture()
+      {local, _, id, _} = consent_request(user, @redirect, %{client_name: "Claude"})
+      native = LazyHTML.from_document(html_response(local, 200))
+      refute Enum.any?(LazyHTML.query(native, "#claude-hosted-consent"))
+      assert LazyHTML.text(native) =~ "started on this device"
+      {other_port, _} = authorize(user, id, "http://localhost:42345/callback")
+      assert %{"view" => _} = query(other_port)
+
+      {hosted, _, _, _} = consent_request(user, @claude, %{client_name: "Other name"})
+      doc = LazyHTML.from_document(html_response(hosted, 200))
+      warning = LazyHTML.query(doc, "#claude-hosted-consent") |> LazyHTML.text()
+      assert warning =~ "Anthropic"
+      assert warning =~ @claude
+      assert LazyHTML.text(doc) =~ "Other name"
+      assert LazyHTML.text(doc) =~ user.email
+
+      assert LazyHTML.attribute(LazyHTML.query(doc, "#mcp-level option[selected]"), "value") == [
+               "ledger:read"
+             ]
+
+      assert LazyHTML.attribute(LazyHTML.query(doc, "#mcp-level option"), "value") ==
+               ~w(ledger:read ledger:prepare ledger:write)
+
+      {limited, _, _, _} = consent_request(user, @claude, %{}, "ledger:read")
+
+      options =
+        LazyHTML.from_document(html_response(limited, 200)) |> LazyHTML.query("#mcp-level option")
+
+      assert LazyHTML.attribute(options, "value") == ["ledger:read"]
+    end
+
+    test "read access stays narrow after rotation and revoking it leaves other grants intact" do
+      scope = user_scope_fixture()
+      native = grant(scope, "read")
+
+      {client, %{"access_token" => first, "refresh_token" => refresh}} =
+        tokens(scope.user, "ledger:read", @claude)
+
+      assert %{"access_token" => next, "refresh_token" => rotated} =
+               post_form("/oauth/token", %{
+                 client_id: client,
+                 grant_type: "refresh_token",
+                 refresh_token: refresh,
+                 resource: @resource
+               })
+               |> json_response(200)
+
+      refute rotated == refresh
+
+      for token <- [first, next] do
+        names = tools(token)
+        assert length(names) == 10
+        refute "propose_invoice_match" in names
+        refute "update_invoice" in names
+        assert %{"running" => false} = call(token, "get_bank_sync_status", %{})
+      end
+
+      connection = Enum.find(MCP.connections(scope), &(&1.client_id == client))
+      :ok = MCP.revoke(scope, connection.id)
+      assert rpc(next, "tools/list").status == 401
+      assert rpc(native, "tools/list").status == 200
+    end
+
+    test "prepare does not grant direct edits, which are available with password confirmation" do
+      user = user_fixture()
+      {_, %{"access_token" => prepare}} = tokens(user, "ledger:prepare", @claude)
+      names = tools(prepare)
+      assert "propose_invoice_match" in names
+      refute "update_invoice" in names
+      {_, %{"access_token" => write}} = tokens(user, "ledger:write", @claude)
+      assert "update_invoice" in tools(write)
+    end
   end
 
   test "consent, authenticated tool catalog and immediate disconnection" do
@@ -826,6 +956,12 @@ defmodule IkeEmailsWeb.MCPTest do
     refute has_element?(view, "#pending-invoices")
     pending = edit(token, "prepare_invoice_upload", params)
     {:ok, settings, _} = live(conn, "/settings")
+
+    assert has_element?(
+             settings,
+             "#claude-desktop-setup a[href='https://claude.ai/customize/connectors']"
+           )
+
     assert has_element?(settings, "#connections-#{c.id}")
     assert has_element?(settings, "#assistant-activity a")
     settings |> element("#revoke-#{c.id}") |> render_click()
@@ -855,8 +991,14 @@ defmodule IkeEmailsWeb.MCPTest do
   end
 
   test "a failed password check and denied consent never create a grant" do
+    for redirect <- [@redirect, @claude] do
+      assert_denied_consent(redirect)
+    end
+  end
+
+  defp assert_denied_consent(redirect) do
     s = user_scope_fixture()
-    {conn, view, _, _} = consent_request(s.user)
+    {conn, view, _, _} = consent_request(s.user, redirect)
 
     params = %{
       "view" => view,
@@ -883,6 +1025,7 @@ defmodule IkeEmailsWeb.MCPTest do
       |> post(@origin <> "/oauth/consent", %{params | "decision" => "deny"})
 
     result = denied |> recycle() |> https() |> get(@origin <> redirected_to(denied))
+    assert [^redirect, _] = String.split(redirected_to(result), "?", parts: 2)
     assert %{"error" => "access_denied", "state" => "abc"} = query(result)
     assert MCP.connections(s) == []
   end
@@ -940,6 +1083,7 @@ defmodule IkeEmailsWeb.MCPTest do
     Application.delete_env(:ike_emails, :mcp_origin)
     assert MCP.children() == []
     assert register(@redirect).status == 404
+    assert register(@claude).status == 404
     assert rpc("no", "tools/list").status == 404
     assert put(json(build_conn()), "/mcp/upload", "").status == 404
 
@@ -954,6 +1098,7 @@ defmodule IkeEmailsWeb.MCPTest do
 
     {:ok, view, _} = conn |> log_in_user(scope.user) |> live("/settings")
     refute has_element?(view, "#connected-assistants")
+    refute has_element?(view, "#claude-desktop-setup")
     refute_receive {:span, _}
   end
 

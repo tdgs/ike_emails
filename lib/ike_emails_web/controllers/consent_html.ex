@@ -9,9 +9,21 @@ defmodule IkeEmailsWeb.ConsentHTML do
         <p class="break-words">
           <strong>{@client.name}</strong> wants access to the records of {@current_scope.user.email}.
         </p>
-        <p class="text-sm break-all">
-          The app supplied its own name. Only approve a connection you started on this device. Your browser will return to {@redirect_uri}.
-        </p>
+        <div class="space-y-2 text-sm">
+          <p>The app supplies its own name. Check where your browser will return.</p>
+          <%= if IkeEmails.MCP.OAuth.claude_hosted?(@client) do %>
+            <p id="claude-hosted-consent">
+              Only approve a connection you started in Claude. Claude connects through Anthropic’s cloud
+              and can receive financial data at the access level you choose.
+              Your browser will return to <span class="break-all font-mono">{@redirect_uri}</span>.
+            </p>
+          <% else %>
+            <p>
+              Only approve a connection you started on this device.
+              Your browser will return to <span class="break-all font-mono">{@redirect_uri}</span>.
+            </p>
+          <% end %>
+        </div>
         <.form for={@form} id="mcp-consent" action={~p"/oauth/consent"} class="space-y-4">
           <input type="hidden" name="view" value={@form[:view].value} />
           <label class="block text-sm font-medium">

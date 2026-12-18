@@ -280,11 +280,25 @@ transaction descriptions, bank references, invoice fields and other results.
 
 ### Set up a client
 
-Copy the HTTPS URL in **Settings → Connected assistants**. Replace
-`example.org` in the following commands with that host. Run the client and
-the browser on the same machine. The server accepts native OAuth clients with
-loopback callbacks at `/callback` on localhost, 127.0.0.1 or ::1. A hosted
-connector with a remote redirect URL cannot register.
+Copy the HTTPS URL in **Settings → Connected assistants** (for example,
+`https://example.org/mcp`).
+
+**Claude Desktop** uses a hosted connector shared across your Claude account.
+Requests pass through Anthropic’s cloud. No local bridge, client ID, secret or
+API key is needed.
+
+1. Open [Claude Connectors](https://claude.ai/customize/connectors) and choose
+   **Add → Add custom connector**.
+2. Paste the URL, choose **OAuth → Automatic registration (DCR)**, then
+   **Add → Connect**.
+3. Sign in to IkeEmails. Check that you started the request in Claude and the
+   return address is `https://claude.ai/api/mcp/auth_callback`. This is the only
+   hosted callback allowed. Start with **Read only** (the default) and choose
+   **Connect**. Revoke the connection in **Settings → Connected assistants**.
+
+**Codex and Claude Code** use native OAuth. Run the client and browser on the
+same machine. Native callbacks must use `/callback` on localhost, 127.0.0.1
+or ::1. Replace `example.org` in these commands with your server’s host.
 
 For Codex, add the server and follow the sign-in prompt.
 

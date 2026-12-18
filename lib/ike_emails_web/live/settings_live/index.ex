@@ -493,11 +493,35 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
           </button>
         </div>
         <p class="text-sm text-base-content/70">
-          Add this MCP server to Codex or Claude Code. Sign in here to choose what it can do. Only connect assistants you trust with financial data.
+          Only connect assistants you trust with financial data. Copy this MCP server URL for Claude Desktop, Codex or Claude Code.
         </p>
         <code class="block select-all break-all rounded-lg bg-base-200 p-3 text-sm">
           {@mcp_endpoint}
         </code>
+        <div id="claude-desktop-setup" class="space-y-2 text-sm">
+          <h3 class="font-semibold">Claude Desktop</h3>
+          <p>
+            Open
+            <.link
+              href="https://claude.ai/customize/connectors"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="font-medium text-primary underline-offset-2 hover:underline"
+            >
+              Claude Connectors
+            </.link>
+            and choose <strong>Add → Add custom connector</strong>. Paste the URL above.
+            Select <strong>OAuth → Automatic registration (DCR)</strong>, then <strong>Add → Connect</strong>.
+          </p>
+          <p class="text-base-content/70">
+            Claude connects through Anthropic’s cloud for your Claude account. No client ID, secret,
+            API key or local software is needed. Sign in here and start with Read only.
+          </p>
+        </div>
+        <p class="text-sm">
+          <strong>Codex or Claude Code:</strong>
+          Add the URL as an HTTP server and sign in on the same device to choose access.
+        </p>
         <div id="assistant-list" phx-update="stream" class="divide-y divide-base-300">
           <p id="connections-empty" class="hidden py-3 text-sm text-base-content/60 only:block">
             No connections yet.

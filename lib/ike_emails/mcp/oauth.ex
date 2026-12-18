@@ -1,5 +1,5 @@
 defmodule IkeEmails.MCP.OAuth do
-  @moduledoc "Public native clients. Each authorization has a distinct, revocable token subject."
+  @moduledoc "Public native and hosted clients. Each authorization has a distinct, revocable token subject."
   import Ecto.Query
   alias IkeEmails.{Repo, MCP}
   alias IkeEmails.MCP.{Client, Connection}
@@ -7,6 +7,7 @@ defmodule IkeEmails.MCP.OAuth do
 
   @access_ttl 900
   @grant_ttl 90 * 86400
+  @claude_callback "https://claude.ai/api/mcp/auth_callback"
 
   def scopes, do: ~w(ledger:read ledger:prepare ledger:write)
 
@@ -47,7 +48,7 @@ defmodule IkeEmails.MCP.OAuth do
       client_redirect_uris: &__MODULE__.redirects/1,
       verify_client_secret: &__MODULE__.no_secret/2,
       client_public?: &__MODULE__.public?/1,
-      client_native?: &__MODULE__.public?/1,
+      client_native?: &__MODULE__.native?/1,
       authorize_scope: &__MODULE__.authorize/2,
       authorize_subject_scope: &ConsentController.narrow/4,
       authenticate_resource_owner: &ConsentController.authenticate/3,
@@ -72,18 +73,16 @@ defmodule IkeEmails.MCP.OAuth do
         %{"token_endpoint_auth_method" => "none", "client_id" => id, "redirect_uris" => uris} =
           meta
       ) do
-    name = meta["client_name"] || "Local assistant"
+    client = %Client{id: id, redirect_uris: uris}
+    hosted = claude_hosted?(client)
+    name = meta["client_name"] || if(hosted, do: "Claude (hosted)", else: "Local assistant")
 
-    if is_binary(name) and byte_size(name) in 1..120 and length(uris) in 1..4 and
-         Enum.all?(uris, &loopback?/1) and
+    if is_binary(name) and byte_size(name) in 1..120 and
+         (hosted or (length(uris) in 1..4 and Enum.all?(uris, &loopback?/1))) and
          Map.get(meta, "grant_types", ["authorization_code"]) --
            ~w(authorization_code refresh_token) == [] do
-      Repo.insert(%Client{
-        id: id,
-        name: name,
-        redirect_uris: uris,
-        scopes: String.split(meta["scope"] || Enum.join(scopes() ++ ["offline_access"], " "))
-      })
+      scopes = String.split(meta["scope"] || Enum.join(scopes() ++ ["offline_access"], " "))
+      Repo.insert(%{client | name: name, scopes: scopes})
     else
       {:error, :invalid_client_metadata}
     end
@@ -113,6 +112,8 @@ defmodule IkeEmails.MCP.OAuth do
   def id(client), do: client.id
   def redirects(client), do: client.redirect_uris
   def public?(_), do: true
+  def claude_hosted?(%Client{redirect_uris: uris}), do: uris == [@claude_callback]
+  def native?(%Client{} = client), do: not claude_hosted?(client)
   def no_secret(_, _), do: false
 
   def client(id) do
