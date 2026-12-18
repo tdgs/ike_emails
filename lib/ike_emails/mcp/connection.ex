@@ -6,6 +6,7 @@ defmodule IkeEmails.MCP.Connection do
     belongs_to :client, IkeEmails.MCP.Client, type: :string
     field :name, :string
     field :scopes, {:array, :string}
+    field :refresh_requested, :boolean, default: false
     field :expires_at, :utc_datetime
     field :refresh_active, :boolean, virtual: true
     field :last_used_at, :utc_datetime

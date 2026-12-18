@@ -36,8 +36,10 @@ defmodule IkeEmailsWeb.MCPTest do
     }
 
     json(build_conn())
-    |> post(@origin <> "/oauth/register", Jason.encode!(Map.merge(params, metadata)))
+    |> post(@origin <> "/oauth/register", Jason.encode!(without_nil(Map.merge(params, metadata))))
   end
+
+  defp without_nil(params), do: Map.reject(params, fn {_, value} -> is_nil(value) end)
 
   defp query(conn),
     do: redirected_to(conn) |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
@@ -61,32 +63,30 @@ defmodule IkeEmailsWeb.MCPTest do
       build_conn()
       |> https()
       |> log_in_user(user)
-      |> get(@origin <> "/oauth/authorize?" <> URI.encode_query(params))
+      |> get(@origin <> "/oauth/authorize?" <> URI.encode_query(without_nil(params)))
 
     {conn, verifier}
   end
 
-  defp consent_request(
-         user,
-         redirect \\ @redirect,
-         metadata \\ %{client_name: "Codex"},
-         scopes \\ @scopes
-       ) do
+  defp consent_request(user, opts \\ []) do
+    redirect = Keyword.get(opts, :redirect, @redirect)
+    metadata = Keyword.get(opts, :registration, %{client_name: "Codex"})
+    scopes = Keyword.get(opts, :scope, @scopes)
     %{"client_id" => id} = register(redirect, metadata) |> json_response(201)
     {conn, verifier} = authorize(user, id, redirect, scopes)
     %{"view" => view} = query(conn)
     conn = conn |> recycle() |> https() |> get(@origin <> redirected_to(conn))
 
-    assert LazyHTML.from_document(html_response(conn, 200))
-           |> LazyHTML.query("#mcp-consent")
-           |> LazyHTML.to_html()
-           |> byte_size() > 0
+    document = LazyHTML.from_document(html_response(conn, 200))
+    duration = document |> LazyHTML.query("#mcp-consent #mcp-duration") |> LazyHTML.text()
+    assert duration =~ Keyword.get(opts, :duration, "90 days")
 
     {conn, view, id, verifier}
   end
 
-  defp code_params(user, level, redirect \\ @redirect) do
-    {conn, view, id, verifier} = consent_request(user, redirect)
+  defp code_params(user, level, opts \\ []) do
+    redirect = Keyword.get(opts, :redirect, @redirect)
+    {conn, view, id, verifier} = consent_request(user, opts)
 
     conn =
       conn
@@ -114,8 +114,8 @@ defmodule IkeEmailsWeb.MCPTest do
     }
   end
 
-  defp tokens(user, level, redirect \\ @redirect) do
-    params = code_params(user, level, redirect)
+  defp tokens(user, level, opts \\ []) do
+    params = code_params(user, level, opts)
     {params.client_id, post_form("/oauth/token", params) |> json_response(200)}
   end
 
@@ -138,12 +138,17 @@ defmodule IkeEmailsWeb.MCPTest do
     post(conn, "/mcp", Jason.encode!(%{jsonrpc: "2.0", id: 1, method: method, params: params}))
   end
 
-  test "discovery, registration and isolation from crawler authentication" do
-    assert %{"resource" => @resource} =
-             https(build_conn())
-             |> get(@origin <> "/.well-known/oauth-protected-resource/mcp")
-             |> json_response(200)
+  defp discovered_scopes do
+    %{"resource" => @resource, "scopes_supported" => scopes} =
+      https(build_conn())
+      |> get(@origin <> "/.well-known/oauth-protected-resource/mcp")
+      |> json_response(200)
 
+    assert Enum.sort(scopes) == ~w(ledger:prepare ledger:read ledger:write)
+    Enum.join(scopes, " ")
+  end
+
+  test "discovery, registration and isolation from crawler authentication" do
     assert %{"issuer" => @origin} =
              metadata =
              https(build_conn())
@@ -153,6 +158,8 @@ defmodule IkeEmailsWeb.MCPTest do
     refute Map.has_key?(metadata, "introspection_endpoint")
     refute Map.has_key?(metadata, "pushed_authorization_request_endpoint")
     assert metadata["code_challenge_methods_supported"] == ["S256"]
+    assert "offline_access" in metadata["scopes_supported"]
+    assert "refresh_token" in metadata["grant_types_supported"]
     assert register("https://example.org/callback").status == 400
     assert rpc(IkeEmailsWeb.ApiToken.generate(user_fixture()), "tools/list").status == 401
   end
@@ -198,20 +205,22 @@ defmodule IkeEmailsWeb.MCPTest do
         assert get_resp_header(conn, "location") == []
       end
 
-      params = code_params(user, "ledger:read", @claude)
+      params = code_params(user, "ledger:read", redirect: @claude)
       assert post_form("/oauth/token", %{params | redirect_uri: @redirect}).status == 400
     end
 
     test "the destination, not the supplied name, determines the warning and native port policy" do
       user = user_fixture()
-      {local, _, id, _} = consent_request(user, @redirect, %{client_name: "Claude"})
+      {local, _, id, _} = consent_request(user, registration: %{client_name: "Claude"})
       native = LazyHTML.from_document(html_response(local, 200))
       refute Enum.any?(LazyHTML.query(native, "#claude-hosted-consent"))
       assert LazyHTML.text(native) =~ "started on this device"
       {other_port, _} = authorize(user, id, "http://localhost:42345/callback")
       assert %{"view" => _} = query(other_port)
 
-      {hosted, _, _, _} = consent_request(user, @claude, %{client_name: "Other name"})
+      {hosted, _, _, _} =
+        consent_request(user, redirect: @claude, registration: %{client_name: "Other name"})
+
       doc = LazyHTML.from_document(html_response(hosted, 200))
       warning = LazyHTML.query(doc, "#claude-hosted-consent") |> LazyHTML.text()
       assert warning =~ "Anthropic"
@@ -226,7 +235,8 @@ defmodule IkeEmailsWeb.MCPTest do
       assert LazyHTML.attribute(LazyHTML.query(doc, "#mcp-level option"), "value") ==
                ~w(ledger:read ledger:prepare ledger:write)
 
-      {limited, _, _, _} = consent_request(user, @claude, %{}, "ledger:read")
+      {limited, _, _, _} =
+        consent_request(user, redirect: @claude, registration: %{}, scope: "ledger:read")
 
       options =
         LazyHTML.from_document(html_response(limited, 200)) |> LazyHTML.query("#mcp-level option")
@@ -234,12 +244,26 @@ defmodule IkeEmailsWeb.MCPTest do
       assert LazyHTML.attribute(options, "value") == ["ledger:read"]
     end
 
+    test "renews read access using only the discovered ledger scopes" do
+      scopes = discovered_scopes()
+
+      {client, token} =
+        tokens(user_fixture(), "ledger:read",
+          redirect: @claude,
+          registration: %{scope: scopes},
+          scope: scopes
+        )
+
+      assert token["scope"] == "ledger:read"
+      assert_read_rotation(client, token["refresh_token"])
+    end
+
     test "read access stays narrow after rotation and revoking it leaves other grants intact" do
       scope = user_scope_fixture()
       native = grant(scope, "read")
 
       {client, %{"access_token" => first, "refresh_token" => refresh}} =
-        tokens(scope.user, "ledger:read", @claude)
+        tokens(scope.user, "ledger:read", redirect: @claude)
 
       assert %{"access_token" => next, "refresh_token" => rotated} =
                post_form("/oauth/token", %{
@@ -268,11 +292,11 @@ defmodule IkeEmailsWeb.MCPTest do
 
     test "prepare does not grant direct edits, which are available with password confirmation" do
       user = user_fixture()
-      {_, %{"access_token" => prepare}} = tokens(user, "ledger:prepare", @claude)
+      {_, %{"access_token" => prepare}} = tokens(user, "ledger:prepare", redirect: @claude)
       names = tools(prepare)
       assert "propose_invoice_match" in names
       refute "update_invoice" in names
-      {_, %{"access_token" => write}} = tokens(user, "ledger:write", @claude)
+      {_, %{"access_token" => write}} = tokens(user, "ledger:write", redirect: @claude)
       assert "update_invoice" in tools(write)
     end
   end
@@ -859,24 +883,131 @@ defmodule IkeEmailsWeb.MCPTest do
     MCP.Drafts.clean()
   end
 
-  test "refresh rotation, reuse detection and invalidation" do
-    {client, token} = tokens(user_fixture(), "ledger:read")
-
-    params = %{
+  defp refresh(client, token) do
+    post_form("/oauth/token", %{
       client_id: client,
       grant_type: "refresh_token",
-      refresh_token: Map.fetch!(token, "refresh_token"),
+      refresh_token: token,
       resource: @resource
-    }
+    })
+  end
+
+  defp rotate(client, original) do
+    assert is_binary(original) and original != ""
 
     assert %{"access_token" => access, "refresh_token" => next} =
-             post_form("/oauth/token", params) |> json_response(200)
+             refresh(client, original) |> json_response(200)
 
-    refute next == params.refresh_token
-    assert post_form("/oauth/token", params).status == 400
+    refute next == original
+    {access, next}
+  end
+
+  defp assert_read_rotation(client, original) do
+    {access, next} = rotate(client, original)
+    names = tools(access)
+    assert "get_bank_sync_status" in names
+    refute "prepare_invoice_upload" in names
+    refute "update_invoice" in names
+
+    assert refresh(client, original).status == 400
     assert IkeEmails.Repo.aggregate(AttestoPhoenix.Schema.RefreshFamilyRevocation, :count) == 1
     assert rpc(access, "tools/list").status == 401
-    assert post_form("/oauth/token", %{params | refresh_token: next}).status == 400
+    assert refresh(client, next).status == 400
+  end
+
+  test "refresh rotation, reuse detection and invalidation" do
+    {client, token} = tokens(user_fixture(), "ledger:read")
+    assert_read_rotation(client, token["refresh_token"])
+  end
+
+  defp discovered_tokens(scope, level) do
+    scopes = discovered_scopes()
+    tokens(scope.user, level, registration: %{scope: scopes}, scope: scopes)
+  end
+
+  defp assert_lifetime(connection, start, seconds) do
+    assert DateTime.diff(connection.expires_at, start) >= seconds
+    assert DateTime.diff(connection.expires_at, MCP.now()) <= seconds
+  end
+
+  test "a refresh client using only discovered scopes can renew narrowed read access" do
+    s = user_scope_fixture()
+    start = MCP.now()
+    {client, token} = discovered_tokens(s, "ledger:read")
+    assert token["expires_in"] == 900
+    assert token["scope"] == "ledger:read"
+    assert [%{scopes: ["ledger:read"], refresh_active: true} = c] = MCP.connections(s)
+    assert_lifetime(c, start, 90 * 86400)
+    assert_read_rotation(client, token["refresh_token"])
+  end
+
+  test "revoking a renewed prepare grant disables uploads and updates Settings", %{conn: conn} do
+    import Phoenix.LiveViewTest
+    s = user_scope_fixture()
+    {client, token} = discovered_tokens(s, "ledger:prepare")
+    {access, next} = rotate(client, token["refresh_token"])
+    names = tools(access)
+    assert "prepare_invoice_upload" in names
+    refute "update_invoice" in names
+
+    ticket =
+      edit(access, "prepare_invoice_upload", %{filename: "test.pdf", fields: %{number: "A"}})
+
+    assert post_form("/oauth/revoke", %{
+             client_id: client,
+             token: next,
+             token_type_hint: "refresh_token"
+           }).status == 200
+
+    assert rpc(access, "tools/list").status == 401
+    assert upload(ticket, pdf_fixture()).status == 403
+    [c] = MCP.connections(s)
+    {:ok, view, _} = conn |> log_in_user(s.user) |> live("/settings")
+    assert has_element?(view, "#connections-#{c.id}", "No active session")
+  end
+
+  test "a refresh client can renew password-approved editing with discovered scopes" do
+    {client, token} = discovered_tokens(user_scope_fixture(), "ledger:write")
+    {access, _next} = rotate(client, token["refresh_token"])
+    assert "update_invoice" in tools(access)
+  end
+
+  test "without either renewal signal a read connection lasts only 15 minutes" do
+    for grants <- [nil, ["authorization_code"]] do
+      s = user_scope_fixture()
+      start = MCP.now()
+
+      {_, token} =
+        tokens(s.user, "ledger:read",
+          registration: %{grant_types: grants},
+          scope: "ledger:read",
+          duration: "15 minutes"
+        )
+
+      refute Map.has_key?(token, "refresh_token")
+      assert "get_bank_sync_status" in tools(token["access_token"])
+      assert [%{refresh_active: false} = c] = MCP.connections(s)
+      assert_lifetime(c, start, 900)
+    end
+  end
+
+  test "omitted authorization scope defaults to renewable read for refresh clients" do
+    {client, token} = tokens(user_fixture(), "ledger:read", scope: nil)
+    assert token["scope"] == "ledger:read"
+    assert_read_rotation(client, token["refresh_token"])
+  end
+
+  test "explicit offline access still renews without a registration signal" do
+    for scopes <- ["ledger:read offline_access", @scopes] do
+      {client, token} =
+        tokens(user_fixture(), "ledger:read", registration: %{grant_types: nil}, scope: scopes)
+
+      assert token["scope"] == "ledger:read offline_access"
+      {access, _next} = rotate(client, token["refresh_token"])
+      names = tools(access)
+      assert "get_bank_sync_status" in names
+      refute "prepare_invoice_upload" in names
+    end
   end
 
   test "local changes require fresh versions across the browser and two assistants" do
@@ -998,7 +1129,7 @@ defmodule IkeEmailsWeb.MCPTest do
 
   defp assert_denied_consent(redirect) do
     s = user_scope_fixture()
-    {conn, view, _, _} = consent_request(s.user, redirect)
+    {conn, view, _, _} = consent_request(s.user, redirect: redirect)
 
     params = %{
       "view" => view,

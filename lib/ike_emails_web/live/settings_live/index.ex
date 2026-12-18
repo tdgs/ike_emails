@@ -64,7 +64,7 @@ defmodule IkeEmailsWeb.SettingsLive.Index do
   defp connection_status(c) do
     cond do
       not DateTime.after?(c.expires_at, MCP.now()) -> "Expired " <> timestamp(c.expires_at)
-      "offline_access" in c.scopes and not c.refresh_active -> "No active session"
+      MCP.OAuth.renewable?(c, c.scopes) and not c.refresh_active -> "No active session"
       true -> "Access until " <> timestamp(c.expires_at)
     end
   end

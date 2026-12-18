@@ -27,15 +27,23 @@ defmodule IkeEmailsWeb.ConsentHTML do
         <.form for={@form} id="mcp-consent" action={~p"/oauth/consent"} class="space-y-4">
           <input type="hidden" name="view" value={@form[:view].value} />
           <label class="block text-sm font-medium">
-            Access for up to 90 days
+            Access level
             <select
               id="mcp-level"
+              aria-describedby="mcp-duration"
               name={@form[:level].name}
               class="mt-1 w-full rounded-lg border border-base-300 bg-base-100 px-3 py-2"
             >
               {Phoenix.HTML.Form.options_for_select(@levels, @form[:level].value)}
             </select>
           </label>
+          <p id="mcp-duration" class="text-sm text-base-content/70">
+            <%= if @renewable do %>
+              This assistant can renew access for up to 90 days. Access ends after 30 days without renewal.
+            <% else %>
+              Access ends after 15 minutes. You’ll need to reconnect to continue.
+            <% end %>
+          </p>
           <ul class="space-y-2 text-sm">
             <li>
               <strong>Read only</strong>

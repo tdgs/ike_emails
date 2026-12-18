@@ -78,6 +78,7 @@ defmodule IkeEmailsWeb.ConsentController do
       |> render(:show,
         client: client,
         levels: levels,
+        renewable: OAuth.renewable?(client, pending.request.scope),
         redirect_uri: pending.request.redirect_uri,
         form: Phoenix.Component.to_form(%{"view" => params["view"], "level" => "ledger:read"})
       )

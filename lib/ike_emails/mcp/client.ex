@@ -5,6 +5,7 @@ defmodule IkeEmails.MCP.Client do
     field :name, :string
     field :redirect_uris, {:array, :string}
     field :scopes, {:array, :string}
+    field :refresh_requested, :boolean, default: false
     timestamps(type: :utc_datetime)
   end
 end

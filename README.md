@@ -373,8 +373,11 @@ disconnect a client, revoke its grant before disabling the server.
 
 OAuth uses authorization code with S256 PKCE, dynamic client registration and
 a resource audience of `https://<host>/mcp`. Access tokens last 15 minutes.
-With `offline_access`, refresh tokens rotate on use, expire after 30 days of
-inactivity and have a 90-day absolute limit. Reuse invalidates the family.
+Assistants that register for `refresh_token` or receive `offline_access`
+can renew access at the approved permission level. Otherwise the connection
+ends after 15 minutes. The consent page shows which duration applies.
+Refresh tokens rotate on use, expire after 30 days of inactivity and have
+a 90-day absolute limit. Reuse invalidates the family.
 The crawler token below is independent. A connection is limited to 120 tool
 calls per minute on the application node.
 

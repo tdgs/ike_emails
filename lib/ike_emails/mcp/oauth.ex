@@ -57,6 +57,7 @@ defmodule IkeEmails.MCP.OAuth do
       load_principal: &__MODULE__.load/1,
       build_principal: &__MODULE__.principal/3,
       build_refresh_principal: &__MODULE__.refresh/2,
+      issue_refresh_token?: &__MODULE__.renewable?/2,
       access_token_ttl: @access_ttl,
       refresh_token_ttl: 30 * 86400,
       refresh_token_max_lifetime: @grant_ttl,
@@ -75,14 +76,20 @@ defmodule IkeEmails.MCP.OAuth do
       ) do
     client = %Client{id: id, redirect_uris: uris}
     hosted = claude_hosted?(client)
+    grants = Map.get(meta, "grant_types", ["authorization_code"])
     name = meta["client_name"] || if(hosted, do: "Claude (hosted)", else: "Local assistant")
 
     if is_binary(name) and byte_size(name) in 1..120 and
          (hosted or (length(uris) in 1..4 and Enum.all?(uris, &loopback?/1))) and
-         Map.get(meta, "grant_types", ["authorization_code"]) --
-           ~w(authorization_code refresh_token) == [] do
+         grants -- ~w(authorization_code refresh_token) == [] do
       scopes = String.split(meta["scope"] || Enum.join(scopes() ++ ["offline_access"], " "))
-      Repo.insert(%{client | name: name, scopes: scopes})
+
+      Repo.insert(%{
+        client
+        | name: name,
+          scopes: scopes,
+          refresh_requested: "refresh_token" in grants
+      })
     else
       {:error, :invalid_client_metadata}
     end
@@ -145,16 +152,21 @@ defmodule IkeEmails.MCP.OAuth do
     levels != [] and levels == Enum.take(scopes(), length(levels))
   end
 
+  # MCP clients can request refresh at registration without adding an OAuth scope.
+  def renewable?(%{refresh_requested: requested}, scopes),
+    do: requested or "offline_access" in scopes
+
   def connect(user_id, client_id, scopes) do
     {:ok, client} = client(client_id)
 
-    lifetime = if "offline_access" in scopes, do: @grant_ttl, else: @access_ttl
+    lifetime = if renewable?(client, scopes), do: @grant_ttl, else: @access_ttl
 
     Repo.insert!(%Connection{
       user_id: user_id,
       client_id: client_id,
       name: client.name,
       scopes: scopes,
+      refresh_requested: client.refresh_requested,
       expires_at: DateTime.add(MCP.now(), lifetime)
     })
   end
@@ -173,7 +185,7 @@ defmodule IkeEmails.MCP.OAuth do
          user_id: c.user_id,
          client_id: c.client_id,
          scopes: c.scopes,
-         offline: "offline_access" in c.scopes
+         renewable: renewable?(c, c.scopes)
        }}
     else
       _ -> {:error, :not_found}
@@ -200,14 +212,14 @@ defmodule IkeEmails.MCP.OAuth do
   def verify(p, %{"client_id" => client, "sub" => subject}, _) when p.client_id == client do
     # Each consent creates a new subject. Attesto deletes the refresh rows
     # for that subject when its family is revoked or replayed.
-    if not p.offline or refresh_active?(subject), do: {:ok, p}, else: {:error, :revoked}
+    if not p.renewable or refresh_active?(subject), do: {:ok, p}, else: {:error, :revoked}
   end
 
   def verify(_, _, _), do: {:error, :invalid}
 
   def upload_allowed?(%Connection{} = c) do
     "ledger:prepare" in c.scopes and
-      ("offline_access" not in c.scopes or refresh_active?("mcp_" <> c.id))
+      (not renewable?(c, c.scopes) or refresh_active?("mcp_" <> c.id))
   end
 
   defp refresh_active?(subject) do
