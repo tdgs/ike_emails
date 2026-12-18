@@ -114,10 +114,31 @@ defmodule IkeEmailsWeb.InvoiceComponents do
   attr :extract_configured?, :boolean, default: false, doc: "whether a model can read the PDF"
   attr :extracting?, :boolean, default: false, doc: "whether the PDF is being read"
   attr :extract_error, :string, default: nil
+
+  attr :show_extract_before_upload?, :boolean,
+    default: false,
+    doc: "whether to offer the action, disabled, before a PDF is chosen"
+
   attr :submit_label, :string, required: true
   slot :actions
 
   def invoice_form(assigns) do
+    # Without an upload config the form is of a stored PDF, ready to be read.
+    ready? =
+      case assigns.upload do
+        nil ->
+          true
+
+        upload ->
+          upload.errors == [] and
+            match?([%{valid?: true, done?: true}], upload.entries)
+      end
+
+    assigns =
+      assigns
+      |> assign(:extract_ready?, ready?)
+      |> assign(:extract_shown?, ready? or assigns.show_extract_before_upload?)
+
     ~H"""
     <.form for={@form} id={@id} phx-change="validate" phx-submit="save" class="space-y-4">
       <div
@@ -178,41 +199,45 @@ defmodule IkeEmailsWeb.InvoiceComponents do
         >
           <.icon name="hero-exclamation-circle" class="size-4" />{@pdf_error}
         </p>
+      </div>
 
-        <div
-          :if={@upload.entries != [] and Enum.all?(@upload.entries, & &1.done?)}
-          class="mt-3 flex items-center gap-3"
+      <div :if={@extract_shown?} class="flex items-center gap-3">
+        <button
+          :if={@extract_configured?}
+          id={"#{@id}-extract"}
+          type="button"
+          phx-click="extract"
+          disabled={@extracting? or not @extract_ready?}
+          class="inline-flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-primary/10"
         >
-          <button
-            :if={@extract_configured?}
-            id={"#{@id}-extract"}
-            type="button"
-            phx-click="extract"
-            disabled={@extracting?}
-            class="inline-flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/20 disabled:cursor-wait disabled:opacity-60"
-          >
-            <.icon
-              name={if(@extracting?, do: "hero-arrow-path", else: "hero-sparkles")}
-              class={if(@extracting?, do: "size-4 animate-spin", else: "size-4")}
-            />
-            {if @extracting?, do: "Reading the invoice...", else: "Extract with AI"}
-          </button>
-          <p
-            :if={not @extract_configured?}
-            id={"#{@id}-extract-hint"}
-            class="text-xs text-base-content/50"
-          >
-            Set <code>AI_MODEL</code> to fill in the form from the PDF with AI.
-          </p>
-        </div>
+          <.icon
+            name={if(@extracting?, do: "hero-arrow-path", else: "hero-sparkles")}
+            class={if(@extracting?, do: "size-4 animate-spin", else: "size-4")}
+          />
+          {if @extracting?, do: "Reading the invoice...", else: "Extract with AI"}
+        </button>
         <p
-          :if={@extract_error}
-          id={"#{@id}-extract-error"}
-          class="mt-2 flex items-center gap-1 text-sm text-error"
+          :if={(@extract_configured? and @upload) && @upload.entries == []}
+          id={"#{@id}-extract-hint"}
+          class="text-xs text-base-content/50"
         >
-          <.icon name="hero-exclamation-circle" class="size-4" />{@extract_error}
+          Choose a PDF to extract invoice data.
+        </p>
+        <p
+          :if={not @extract_configured?}
+          id={"#{@id}-extract-hint"}
+          class="text-xs text-base-content/50"
+        >
+          Set <code>AI_MODEL</code> to fill in the form from the PDF with AI.
         </p>
       </div>
+      <p
+        :if={@extract_error}
+        id={"#{@id}-extract-error"}
+        class="flex items-center gap-1 text-sm text-error"
+      >
+        <.icon name="hero-exclamation-circle" class="size-4" />{@extract_error}
+      </p>
 
       <div class="grid grid-cols-3 gap-3">
         <div class="col-span-2">

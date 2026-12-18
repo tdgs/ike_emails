@@ -34,12 +34,15 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    {:noreply, socket |> apply_action(socket.assigns.live_action, params) |> load_invoices()}
+    {:noreply,
+     socket
+     |> InvoiceUpload.reset_extract()
+     |> assign(:draft, nil)
+     |> apply_action(socket.assigns.live_action, params)
+     |> load_invoices()}
   end
 
-  defp apply_action(socket, :index, _params) do
-    socket |> assign(:invoice, nil) |> InvoiceUpload.reset_extract()
-  end
+  defp apply_action(socket, :index, _params), do: assign(socket, :invoice, nil)
 
   defp apply_action(socket, :new, _params) do
     invoice = %Invoice{}
@@ -48,7 +51,6 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
     |> assign(:invoice, invoice)
     |> assign(:duplicate, nil)
     |> assign(:pdf_error, nil)
-    |> InvoiceUpload.reset_extract()
     |> InvoiceUpload.assign_form(Invoicing.change_invoice(invoice))
   end
 
@@ -75,7 +77,6 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
 
     socket
     |> assign(:invoice, invoice)
-    |> InvoiceUpload.reset_extract()
     |> InvoiceUpload.assign_form(Invoicing.change_invoice(invoice))
   end
 
@@ -113,8 +114,27 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
   def handle_event("cancel-upload", %{"ref" => ref}, socket),
     do: {:noreply, InvoiceUpload.cancel(socket, ref)}
 
-  def handle_event("extract", _params, socket),
+  def handle_event("extract", _params, %{assigns: %{live_action: :new}} = socket),
     do: {:noreply, InvoiceUpload.extract(socket, socket.assigns.invoice)}
+
+  def handle_event("extract", _params, %{assigns: %{live_action: :edit}} = socket),
+    do: {:noreply, InvoiceUpload.extract(socket, {:stored, socket.assigns.invoice.file_key})}
+
+  def handle_event(
+        "extract",
+        _params,
+        %{assigns: %{live_action: :draft, draft: %MCP.Draft{} = draft}} = socket
+      ) do
+    # Checked again now: the draft may have been closed or expired since it was opened.
+    with true <- MCP.enabled?(),
+         %MCP.Draft{} = current <- Drafts.get(socket.assigns.current_scope, draft.id) do
+      {:noreply, InvoiceUpload.extract(socket, {:stored, current.object_key})}
+    else
+      _ -> {:noreply, assign(socket, :extract_error, "Draft unavailable.")}
+    end
+  end
+
+  def handle_event("extract", _params, socket), do: {:noreply, socket}
 
   def handle_event("save", %{"invoice" => params}, %{assigns: %{live_action: :draft}} = socket),
     do: review(socket, {:save, params})
@@ -222,7 +242,14 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
         >
           View PDF · {@draft.filename}
         </.link>
-        <.invoice_form id="draft-form" form={@form} submit_label="Save invoice">
+        <.invoice_form
+          id="draft-form"
+          form={@form}
+          extract_configured?={@extract_configured?}
+          extracting?={@extracting?}
+          extract_error={@extract_error}
+          submit_label="Save invoice"
+        >
           <:actions>
             <button
               type="button"
@@ -358,6 +385,7 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
           extract_configured?={@extract_configured?}
           extracting?={@extracting?}
           extract_error={@extract_error}
+          show_extract_before_upload?={true}
           submit_label="Save invoice"
         >
           <:actions>
@@ -369,7 +397,13 @@ defmodule IkeEmailsWeb.InvoiceLive.Index do
       <.panel :if={@live_action == :edit} id="edit-invoice-panel" close_path={~p"/invoices"}>
         <:title>Edit invoice</:title>
         <:subtitle>{@invoice.file_name}</:subtitle>
-        <.invoice_form form={@form} submit_label="Save changes">
+        <.invoice_form
+          form={@form}
+          extract_configured?={@extract_configured?}
+          extracting?={@extracting?}
+          extract_error={@extract_error}
+          submit_label="Save changes"
+        >
           <:actions>
             <.link patch={~p"/invoices"} class="btn btn-ghost">Cancel</.link>
           </:actions>

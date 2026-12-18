@@ -10,6 +10,7 @@ defmodule IkeEmailsWeb.InvoiceExtractionLiveTest do
   alias IkeEmails.InvoiceExtractor
   alias IkeEmails.InvoiceExtractorStub
   alias IkeEmails.Invoicing
+  alias IkeEmails.MCP.{Drafts, OAuth}
   alias IkeEmails.Storage.InMemory
 
   # The tasks that read the PDFs, and the failures they cause, are logged
@@ -33,6 +34,38 @@ defmodule IkeEmailsWeb.InvoiceExtractionLiveTest do
       has_element?(view, selector) -> :ok
       tries == 0 -> flunk("#{selector} did not show up")
       true -> Process.sleep(10) && wait_for(view, selector, tries - 1)
+    end
+  end
+
+  # A draft uploaded by an assistant, awaiting review: the draft and its PDF
+  defp uploaded_draft(scope) do
+    {:ok, client} =
+      OAuth.register(%{
+        "token_endpoint_auth_method" => "none",
+        "client_id" => Ecto.UUID.generate(),
+        "redirect_uris" => ["http://localhost:34123/callback"]
+      })
+
+    c = OAuth.connect(scope.user.id, client.id, ["ledger:read", "ledger:prepare"])
+
+    {:ok, %{"draft_id" => id}, _} =
+      Drafts.prepare(c, "draft.pdf", %{
+        "amount_cents" => 349,
+        "currency" => "EUR",
+        "date" => "2026-01-02",
+        "issuer_name" => "Supplier"
+      })
+
+    pdf = pdf_fixture()
+    {:ok, _} = Drafts.upload({c.id, id}, pdf)
+    {Drafts.get(scope, id), pdf}
+  end
+
+  defp request_received?(pdf) do
+    receive do
+      {:extract_request, ^pdf, _prompt, _fields, _model} = msg -> {true, msg}
+    after
+      0 -> false
     end
   end
 
@@ -61,11 +94,19 @@ defmodule IkeEmailsWeb.InvoiceExtractionLiveTest do
       end
 
       test "offers to read the PDF only once it is uploaded", %{view: view} do
-        refute has_element?(view, "#invoice-form-extract")
+        InvoiceExtractorStub.stub({:ok, found()})
+
+        if unquote(open) == :new_invoice_page do
+          assert has_element?(view, "#invoice-form-extract[disabled]")
+          assert has_element?(view, "#invoice-form-extract-hint")
+        else
+          refute has_element?(view, "#invoice-form-extract")
+        end
 
         upload_pdf(view, "gh.pdf", pdf_fixture())
 
-        assert has_element?(view, "#invoice-form-extract")
+        assert has_element?(view, "#invoice-form-extract:not([disabled])")
+        refute_received {:extract_request, _pdf, _prompt, _fields, _model}
       end
 
       test "sends nothing before the click", %{view: view} do
@@ -215,10 +256,172 @@ defmodule IkeEmailsWeb.InvoiceExtractionLiveTest do
         view |> element("#invoice-form button[phx-click=cancel-upload]") |> render_click()
 
         assert_receive {:DOWN, ^ref, :process, ^task, _reason}
-        refute has_element?(view, "#invoice-form-extract")
+
+        if unquote(open) == :new_invoice_page do
+          assert has_element?(view, "#invoice-form-extract[disabled]")
+          assert has_element?(view, "#invoice-form-extract-hint")
+        else
+          refute has_element?(view, "#invoice-form-extract")
+        end
+
         refute has_element?(view, "#invoice_issuer_name[value='GitHub, Inc.']")
         refute has_element?(view, "#invoice-form-extract-error")
       end
+    end
+  end
+
+  describe "on the edit page" do
+    setup %{scope: scope} do
+      invoice = invoice_fixture(scope, %{"notes" => "Keep me"})
+      {pdf, _type} = InMemory.get(invoice.file_key)
+      %{invoice: invoice, pdf: pdf}
+    end
+
+    test "reads the stored PDF on click, and saves the result as the same invoice", %{
+      conn: conn,
+      scope: scope,
+      invoice: invoice,
+      pdf: pdf
+    } do
+      {:ok, view, _} = live(conn, ~p"/invoices/#{invoice.id}/edit")
+      refute has_element?(view, "#invoice-form input[type=file]")
+      refute_received {:extract_request, _pdf, _prompt, _fields, _model}
+
+      InvoiceExtractorStub.stub({:ok, found(%{"number" => nil})})
+      view |> form("#invoice-form", invoice: %{number: "MY-1"}) |> render_change()
+      extract(view)
+      wait_for(view, "#invoice_issuer_name[value='GitHub, Inc.']")
+
+      assert_received {:extract_request, ^pdf, prompt, _fields, "test:model"}
+      refute prompt =~ "The bank shows"
+      assert has_element?(view, "#invoice_amount_input[value='146,38']")
+      assert has_element?(view, "#invoice_number[value=MY-1]")
+      assert render(view) =~ "Keep me"
+
+      stored = Invoicing.get_invoice!(scope, invoice.id)
+
+      assert {stored.issuer_name, stored.amount_cents} ==
+               {invoice.issuer_name, invoice.amount_cents}
+
+      view |> form("#invoice-form") |> render_submit()
+
+      saved = Invoicing.get_invoice!(scope, invoice.id)
+
+      assert {saved.amount_cents, saved.currency, saved.issuer_name, saved.number, saved.notes} ==
+               {14_638, "USD", "GitHub, Inc.", "MY-1", "Keep me"}
+
+      assert saved.file_key == invoice.file_key
+      assert {^pdf, _} = InMemory.get(saved.file_key)
+    end
+
+    test "tells when the stored PDF is gone, and retries", %{
+      conn: conn,
+      invoice: invoice,
+      pdf: pdf
+    } do
+      InvoiceExtractorStub.stub({:ok, found()})
+      {:ok, view, _} = live(conn, ~p"/invoices/#{invoice.id}/edit")
+      view |> form("#invoice-form", invoice: %{issuer_name: "Typed"}) |> render_change()
+
+      InMemory.delete(invoice.file_key)
+      extract(view)
+      wait_for(view, "#invoice-form-extract-error")
+
+      assert has_element?(view, "#invoice_issuer_name[value=Typed]")
+      refute request_received?(pdf)
+
+      InMemory.put(invoice.file_key, pdf, "application/pdf")
+      extract(view)
+      wait_for(view, "#invoice_issuer_name[value='GitHub, Inc.']")
+
+      refute has_element?(view, "#invoice-form-extract-error")
+      assert request_received?(pdf)
+    end
+
+    test "forgets the result when the draft panel is opened meanwhile", %{
+      conn: conn,
+      scope: scope,
+      invoice: invoice
+    } do
+      {draft, _pdf} = uploaded_draft(scope)
+      InvoiceExtractorStub.hold({:ok, found()})
+      {:ok, view, _} = live(conn, ~p"/invoices/#{invoice.id}/edit")
+      extract(view)
+      assert_receive {:held, task}
+      ref = Process.monitor(task)
+
+      render_patch(view, ~p"/invoices/drafts/#{draft.id}")
+
+      assert_receive {:DOWN, ^ref, :process, ^task, _reason}
+      refute has_element?(view, "#draft-form input[value='GitHub, Inc.']")
+      refute has_element?(view, "#draft-form-extract-error")
+    end
+  end
+
+  describe "on the draft review" do
+    test "reads the staged PDF on click, and saves only on submit", %{conn: conn, scope: scope} do
+      {draft, pdf} = uploaded_draft(scope)
+      {:ok, view, _} = live(conn, ~p"/invoices/drafts/#{draft.id}")
+      assert has_element?(view, "#draft-pdf")
+      refute has_element?(view, "#draft-form input[type=file]")
+      refute_received {:extract_request, _pdf, _prompt, _fields, _model}
+
+      InvoiceExtractorStub.stub({:ok, found(%{"amount" => nil, "currency" => nil})})
+      view |> element("#draft-form-extract") |> render_click()
+      wait_for(view, "#invoice_issuer_name[value='GitHub, Inc.']")
+
+      assert_received {:extract_request, ^pdf, _prompt, _fields, "test:model"}
+      assert has_element?(view, "#invoice_amount_input[value='3,49']")
+      assert has_element?(view, "#invoice_currency[value=EUR]")
+      assert Drafts.get(scope, draft.id).fields == draft.fields
+      assert Invoicing.list_invoices(scope) == []
+
+      view |> form("#draft-form") |> render_submit()
+
+      assert [invoice] = Invoicing.list_invoices(scope)
+      assert {invoice.issuer_name, invoice.amount_cents} == {"GitHub, Inc.", 349}
+      assert {^pdf, _} = InMemory.get(invoice.file_key)
+      assert Drafts.get(scope, draft.id) == nil
+    end
+
+    test "can be discarded after reading, creating no invoice", %{conn: conn, scope: scope} do
+      {draft, _pdf} = uploaded_draft(scope)
+      InvoiceExtractorStub.stub({:ok, found()})
+      {:ok, view, _} = live(conn, ~p"/invoices/drafts/#{draft.id}")
+      view |> element("#draft-form-extract") |> render_click()
+      wait_for(view, "#invoice_issuer_name[value='GitHub, Inc.']")
+
+      view |> element("#discard-draft") |> render_click()
+
+      assert Drafts.get(scope, draft.id) == nil
+      assert Invoicing.list_invoices(scope) == []
+    end
+
+    test "tells when the draft was closed since it was opened", %{conn: conn, scope: scope} do
+      {draft, pdf} = uploaded_draft(scope)
+      InvoiceExtractorStub.stub({:ok, found()})
+      {:ok, view, _} = live(conn, ~p"/invoices/drafts/#{draft.id}")
+      {:ok, _} = Drafts.review(scope, draft, :discard)
+
+      view |> element("#draft-form-extract") |> render_click()
+
+      assert has_element?(view, "#draft-form-extract-error", "Draft unavailable.")
+      refute request_received?(pdf)
+    end
+
+    test "forgets the result when the list is opened meanwhile", %{conn: conn, scope: scope} do
+      {draft, _pdf} = uploaded_draft(scope)
+      InvoiceExtractorStub.hold({:ok, found()})
+      {:ok, view, _} = live(conn, ~p"/invoices/drafts/#{draft.id}")
+      view |> element("#draft-form-extract") |> render_click()
+      assert_receive {:held, task}
+      ref = Process.monitor(task)
+
+      render_patch(view, ~p"/invoices")
+
+      assert_receive {:DOWN, ^ref, :process, ^task, _reason}
+      refute has_element?(view, "#draft-form")
+      refute render(view) =~ "GitHub, Inc.\""
     end
   end
 
@@ -286,6 +489,19 @@ defmodule IkeEmailsWeb.InvoiceExtractionLiveTest do
 
       refute has_element?(view, "#invoice-form-extract")
       assert has_element?(view, "#invoice-form-extract-hint", "AI_MODEL")
+    end
+
+    test "offers no button on the stored PDF forms either", %{conn: conn, scope: scope} do
+      invoice = invoice_fixture(scope)
+      {draft, _pdf} = uploaded_draft(scope)
+
+      {:ok, edit, _} = live(conn, ~p"/invoices/#{invoice.id}/edit")
+      refute has_element?(edit, "#invoice-form-extract")
+      assert has_element?(edit, "#invoice-form-extract-hint", "AI_MODEL")
+
+      {:ok, review, _} = live(conn, ~p"/invoices/drafts/#{draft.id}")
+      refute has_element?(review, "#draft-form-extract")
+      assert has_element?(review, "#draft-form-extract-hint", "AI_MODEL")
     end
   end
 end
