@@ -266,6 +266,49 @@ defmodule IkeEmails.AccountsTest do
     end
   end
 
+  describe "list_pending_invitations/1" do
+    test "requires an admin" do
+      for scope <- [nil, user_scope_fixture()] do
+        assert {:error, :forbidden} = Accounts.list_pending_invitations(scope)
+      end
+    end
+
+    test "lists only redeemable invitations by email, without the digest" do
+      scope = admin_scope()
+
+      for name <- ~w(z a expired taken) do
+        {:ok, _} = Accounts.invite_user(scope, "#{name}@example.com")
+      end
+
+      Repo.update_all(
+        from(i in UserInvitation, where: i.email == "expired@example.com"),
+        set: [expires_at: DateTime.utc_now(:second)]
+      )
+
+      user_fixture(%{email: "taken@example.com"})
+
+      assert {:ok, invitations} = Accounts.list_pending_invitations(scope)
+      assert Enum.map(invitations, & &1.email) == ["a@example.com", "z@example.com"]
+
+      for invitation <- invitations do
+        assert invitation |> Map.keys() |> Enum.sort() == [:email, :expires_at, :id]
+      end
+    end
+
+    test "shows a reissued invitation once, until it is accepted" do
+      scope = admin_scope()
+      {:ok, _} = Accounts.invite_user(scope, "new@example.com")
+      Repo.update_all(UserInvitation, set: [expires_at: DateTime.utc_now(:second)])
+      {:ok, %{token: token, expires_at: expiry}} = Accounts.invite_user(scope, "new@example.com")
+
+      assert {:ok, [%{email: "new@example.com", expires_at: ^expiry}]} =
+               Accounts.list_pending_invitations(scope)
+
+      {:ok, _} = Accounts.accept_invitation(token, @password)
+      assert {:ok, []} = Accounts.list_pending_invitations(scope)
+    end
+  end
+
   defp assert_invalid_invitation(token) do
     assert {:error, :invalid_invitation} = Accounts.invitation_email(token)
     assert {:error, :invalid_invitation} = Accounts.accept_invitation(token, @password)
