@@ -38,7 +38,10 @@ defmodule IkeEmailsWeb.ConsentController do
   def consent(conn, request, identity) do
     # Attesto binds the decision to the full request shown in the browser.
     # Only the matching signed session decision may narrow that request.
-    case Interaction.consent_decision(conn, %{request | scope: identity.requested}, identity) do
+    # Both reading and parking use it, or approving again would never match.
+    shown = %{request | scope: identity.requested}
+
+    case Interaction.consent_decision(conn, shown, identity) do
       :allow when not is_nil(identity.choice) ->
         grant =
           OAuth.connect(conn.assigns.current_scope.user.id, request.client_id, request.scope)
@@ -46,7 +49,7 @@ defmodule IkeEmailsWeb.ConsentController do
         {:consented, %{identity | subject: "mcp_" <> grant.id}}
 
       nil ->
-        with {:ok, id} <- Interaction.park(conn, request, subject: identity.subject) do
+        with {:ok, id} <- Interaction.park(conn, shown, subject: identity.subject) do
           view = Interaction.view_token(conn, id)
           {:halt, redirect(conn, to: ~p"/oauth/consent?view=#{view}")}
         else

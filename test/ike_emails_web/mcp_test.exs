@@ -546,6 +546,42 @@ defmodule IkeEmailsWeb.MCPTest do
       assert MCP.connections(scope) == []
     end
 
+    test "losing the admin role before approving ledger access asks once more" do
+      scope = admin_scope()
+      {conn, view, _, _} = consent_request(scope.user, scope: @admin_scopes)
+      {:ok, _} = Accounts.set_user_admin(admin_scope(), scope.user.id, false)
+
+      assert_asked_once_more(conn, view, scope, [])
+    end
+
+    test "gaining the admin role before approving ledger access asks once more" do
+      scope = user_scope_fixture()
+      {conn, view, _, _} = consent_request(scope.user, scope: @admin_scopes)
+      {:ok, _} = Accounts.promote_admin(scope.user.email)
+
+      assert_asked_once_more(conn, view, scope, ["", "admin:read", "admin:invite"])
+    end
+
+    defp assert_asked_once_more(conn, view, scope, admin_options) do
+      choice = %{"level" => "ledger:read", "admin" => ""}
+      conn = conn |> allow(view, choice) |> follow()
+      assert %{"view" => next} = query(conn)
+      assert next != view
+      assert MCP.connections(scope) == []
+
+      conn = follow(conn)
+      page = LazyHTML.from_document(html_response(conn, 200))
+
+      assert LazyHTML.attribute(LazyHTML.query(page, "#mcp-admin-level option"), "value") ==
+               admin_options
+
+      conn = conn |> allow(next, choice) |> follow()
+      assert %{"code" => _} = query(conn)
+      assert [%{scopes: ["ledger:read", "offline_access"]}] = MCP.connections(scope)
+    end
+
+    defp follow(conn), do: conn |> recycle() |> https() |> get(@origin <> redirected_to(conn))
+
     test "inviting needs the password and viewing does not" do
       scope = admin_scope()
       {conn, view, _, _} = consent_request(scope.user, scope: @admin_scopes)
