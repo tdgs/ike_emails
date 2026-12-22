@@ -51,12 +51,12 @@ defmodule IkeEmailsWeb.Endpoint do
   plug IkeEmailsWeb.Plugs.MCP
 
   # A multipart body is the PDF of a statement (PUT /api/statements/:month) and a little
-  # more around it. Without the length, Plug refuses anything over 8 MB with a 413
+  # more around it. Without the file_length, Plug refuses files over 8 MB with a 413
   plug Plug.Parsers,
     body_reader: {IkeEmailsWeb.Plugs.MCP, :read_body, []},
     parsers: [
       :urlencoded,
-      {:multipart, length: IkeEmails.Storage.max_pdf_bytes() + 1_000_000},
+      {:multipart, length: 1_000_000, file_length: IkeEmails.Storage.max_pdf_bytes() + 1_000_000},
       :json
     ],
     pass: ["*/*"],
