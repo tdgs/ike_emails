@@ -171,7 +171,7 @@ defmodule IkeEmails.MCP.OAuth do
     selected = if requested == [], do: ["ledger:read"], else: requested
     normalized = normalize_scopes(selected)
 
-    if selected == Enum.uniq(selected) and normalized -- client.scopes == [] and
+    if selected == Enum.uniq(selected) and normalized -- requestable(client.scopes) == [] and
          selected -- (scopes() ++ ["offline_access"]) == [] and
          cumulative_scopes?(normalized),
        do: {:ok, normalized},
@@ -179,6 +179,11 @@ defmodule IkeEmails.MCP.OAuth do
   end
 
   def authorize(_, _), do: {:error, :invalid_scope}
+
+  # Clients that registered for the whole ledger before the admin scopes existed
+  # now discover them too. The user still has to be an admin and choose them.
+  defp requestable(registered),
+    do: if(@ledger -- registered == [], do: registered ++ @admin, else: registered)
 
   defp normalize_scopes(selected) do
     Enum.filter(scopes() ++ ["offline_access"], &(&1 in selected))

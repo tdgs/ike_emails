@@ -416,6 +416,32 @@ defmodule IkeEmailsWeb.MCPTest do
       assert {:ok, ^scopes} = MCP.OAuth.authorize(client, scopes)
     end
 
+    test "a client registered for the whole ledger before the admin scopes can ask for them" do
+      ledger = ~w(ledger:read ledger:prepare ledger:write)
+
+      {id, token} =
+        tokens(admin_scope().user, "ledger:read",
+          registration: %{scope: Enum.join(ledger, " ")},
+          scope: discovered_scopes(),
+          admin: "admin:read"
+        )
+
+      assert {:ok, %{scopes: ^ledger}} = MCP.OAuth.client(id)
+      assert token["scope"] == "ledger:read admin:read"
+      {access, _next} = rotate(id, token["refresh_token"])
+      assert "list_users" in tools(access)
+    end
+
+    test "a client registered for less than the whole ledger cannot ask for admin scopes" do
+      user = admin_scope().user
+
+      for registered <- ["ledger:read", "ledger:read ledger:prepare"] do
+        %{"client_id" => id} = register(@redirect, %{scope: registered}) |> json_response(201)
+        {conn, _} = authorize(user, id, @redirect, "ledger:read admin:read")
+        assert %{"error" => "invalid_scope"} = query(conn)
+      end
+    end
+
     test "are off unless the admin chooses them" do
       names = tools(admin_grant(admin_scope(), ""))
       assert length(names) == 10
