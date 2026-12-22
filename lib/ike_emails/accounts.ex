@@ -62,6 +62,24 @@ defmodule IkeEmails.Accounts do
     end
   end
 
+  def list_pending_invitations(scope) do
+    if Scope.admin?(scope) do
+      invitations =
+        Repo.all(
+          from i in UserInvitation,
+            left_join: u in User,
+            on: u.email == i.email,
+            where: is_nil(u.id) and i.expires_at > ^DateTime.utc_now(:second),
+            order_by: [asc: i.email],
+            select: map(i, [:id, :email, :expires_at])
+        )
+
+      {:ok, invitations}
+    else
+      {:error, :forbidden}
+    end
+  end
+
   def accept_invitation(token, password) do
     Repo.transact(fn ->
       with {:ok, invitation} <- lookup_invitation(token, true) do

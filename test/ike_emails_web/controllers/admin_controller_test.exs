@@ -154,6 +154,36 @@ defmodule IkeEmailsWeb.AdminControllerTest do
     end
   end
 
+  describe "pending invites" do
+    test "shows an empty state without invitations", %{conn: conn, admin: admin} do
+      doc = conn |> log_in_user(admin) |> get(~p"/admin") |> document()
+      assert has_selector?(doc, "#admin-invitations #admin-invitations-empty")
+    end
+
+    test "shows the address and expiry but not the token, also after a form error", %{
+      conn: conn,
+      admin: admin
+    } do
+      {:ok, %{email: email, token: token, expires_at: expiry}} =
+        Accounts.invite_user(user_scope_fixture(admin), "pending@example.com")
+
+      row =
+        "#admin-invitations #admin-invitation-#{Repo.get_by!(UserInvitation, email: email).id}"
+
+      conn = log_in_user(conn, admin)
+
+      page = get(conn, ~p"/admin")
+      doc = document(page)
+      assert doc |> LazyHTML.query(row) |> LazyHTML.text() =~ email
+      assert has_selector?(doc, "#{row} time[datetime='#{DateTime.to_iso8601(expiry)}']")
+      refute has_selector?(doc, "#admin-invitations-empty")
+      refute page.resp_body =~ token
+
+      invalid = post(conn, ~p"/admin/users", %{"user" => %{"email" => "bad address"}})
+      assert invalid |> document(422) |> has_selector?(row)
+    end
+  end
+
   describe "changing admin access" do
     test "grants and revokes access immediately, including for previously opened forms", %{
       conn: conn,

@@ -8,12 +8,18 @@ defmodule IkeEmailsWeb.AdminController do
   def new(conn, params), do: render_admin(conn, to_form(%{}, as: :user), page(params))
 
   defp render_admin(conn, form, page) do
-    case Accounts.paginate_users(conn.assigns.current_scope, page) do
-      {:ok, directory} ->
-        render(conn, :new, form: form, directory: directory, role_form: to_form(%{}))
+    scope = conn.assigns.current_scope
 
-      {:error, :forbidden} ->
-        UserAuth.deny_admin(conn)
+    with {:ok, directory} <- Accounts.paginate_users(scope, page),
+         {:ok, invitations} <- Accounts.list_pending_invitations(scope) do
+      render(conn, :new,
+        form: form,
+        directory: directory,
+        invitations: invitations,
+        role_form: to_form(%{})
+      )
+    else
+      {:error, :forbidden} -> UserAuth.deny_admin(conn)
     end
   end
 

@@ -37,6 +37,35 @@ defmodule IkeEmailsWeb.AdminHTML do
         </section>
 
         <section
+          id="admin-invitations"
+          class="rounded-xl border border-base-300 bg-base-100 px-5 py-5 sm:px-6"
+        >
+          <h2 class="font-semibold">Pending invites</h2>
+          <div class="mt-2 divide-y divide-base-300">
+            <p
+              :if={@invitations == []}
+              id="admin-invitations-empty"
+              class="py-3 text-sm text-base-content/60"
+            >
+              No pending invites.
+            </p>
+            <div
+              :for={invitation <- @invitations}
+              id={"admin-invitation-#{invitation.id}"}
+              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-4 last:pb-0"
+            >
+              <h3 class="min-w-0 break-all text-sm font-medium">{invitation.email}</h3>
+              <p class="text-xs tabular-nums text-base-content/70">
+                Expires
+                <time datetime={DateTime.to_iso8601(invitation.expires_at)}>
+                  {Calendar.strftime(invitation.expires_at, "%d %b %Y · %H:%M UTC")}
+                </time>
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section
           id="admin-users"
           class="rounded-xl border border-base-300 bg-base-100 px-5 py-5 sm:px-6"
         >
