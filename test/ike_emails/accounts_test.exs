@@ -172,6 +172,18 @@ defmodule IkeEmails.AccountsTest do
       refute Repo.exists?(UserInvitation)
     end
 
+    test "rejects an address with a control character" do
+      scope = admin_scope()
+
+      for char <- ["\0", "\e", "\x7F"],
+          email <- ["ne#{char}w@example.com", "new@exam#{char}ple.com"] do
+        assert {:error, changeset} = Accounts.invite_user(scope, email)
+        assert %{email: ["must have the @ sign and no spaces"]} = errors_on(changeset)
+      end
+
+      refute Repo.exists?(UserInvitation)
+    end
+
     test "stores only the digest and lets the recipient preview without registering" do
       scope = admin_scope()
       earliest = DateTime.add(DateTime.utc_now(:second), 86_400, :second)
