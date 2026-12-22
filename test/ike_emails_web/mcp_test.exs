@@ -1429,6 +1429,24 @@ defmodule IkeEmailsWeb.MCPTest do
     assert MCP.connections(s) == []
   end
 
+  test "a decision stored in the old session format is denied and creates no connection" do
+    scope = user_scope_fixture()
+    {conn, view, _, _} = consent_request(scope.user)
+    allowed = allow(conn, view, %{"level" => "ledger:read"})
+    %{"resume" => resume} = query(allowed)
+
+    result =
+      allowed
+      |> recycle()
+      |> https()
+      |> init_test_session(oauth_decision: {resume, "ledger:read"})
+      |> get(@origin <> redirected_to(allowed))
+
+    assert [@redirect, _] = String.split(redirected_to(result), "?", parts: 2)
+    assert %{"error" => "access_denied", "state" => "abc"} = query(result)
+    assert MCP.connections(scope) == []
+  end
+
   test "a revoked refresh family invalidates access and in-flight upload tickets" do
     s = user_scope_fixture()
 

@@ -11,7 +11,7 @@ defmodule IkeEmailsWeb.ConsentController do
 
       choice =
         case get_session(conn, :oauth_decision) do
-          {^resume, selected} when is_binary(resume) -> selected
+          {^resume, selected} when is_binary(resume) and is_list(selected) -> selected
           _ -> nil
         end
 
