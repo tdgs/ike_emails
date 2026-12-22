@@ -6,6 +6,7 @@ defmodule IkeEmailsWeb.MCPTest do
   alias IkeEmails.MCP
   alias IkeEmails.MCP.Monitoring
   alias IkeEmails.Repo
+  import Ecto.Query, only: [from: 2]
   import IkeEmails.Fixtures
   import IkeEmails.SpanCollector
 
@@ -560,6 +561,107 @@ defmodule IkeEmailsWeb.MCPTest do
       end
 
       refute Repo.exists?(UserInvitation)
+    end
+
+    test "losing the admin role while an invitation or its retry waits for the grant" do
+      # The locks need connections of their own, so these rows are committed.
+      unboxed = &Ecto.Adapters.SQL.Sandbox.unboxed_run(Repo, &1)
+      client_id = "race-#{Ecto.UUID.generate()}"
+      emails = for name <- ~w(actor target old new), do: "#{name}-#{client_id}@example.com"
+      [actor_email, target_email, old_email, new_email] = emails
+
+      on_exit(fn ->
+        unboxed.(fn ->
+          Repo.delete_all(from i in UserInvitation, where: i.email in ^emails)
+          Repo.delete_all(from u in Accounts.User, where: u.email in ^emails)
+          Repo.delete_all(from c in MCP.Client, where: c.id == ^client_id)
+        end)
+      end)
+
+      required = MCP.OAuth.required("admin:invite")
+
+      {actor, target, grant} =
+        unboxed.(fn ->
+          [actor, target] =
+            for email <- [actor_email, target_email] do
+              user_fixture(%{email: email})
+              {:ok, admin} = Accounts.promote_admin(email)
+              admin
+            end
+
+          Repo.insert!(%MCP.Client{
+            id: client_id,
+            name: "Race",
+            redirect_uris: [@redirect],
+            scopes: required
+          })
+
+          {actor, target, MCP.OAuth.connect(target.id, client_id, required)}
+        end)
+
+      invite = fn key, email ->
+        MCP.Operations.call(
+          %{id: grant.id, user_id: target.id, client_id: client_id},
+          required,
+          "create_invitation",
+          %{"idempotency_key" => key, "email" => email},
+          true
+        )
+      end
+
+      assert {:ok, %{"setup_url" => _}} = unboxed.(fn -> invite.("old", old_email) end)
+      test = self()
+
+      {:ok, calls} =
+        unboxed.(fn ->
+          Repo.transact(fn ->
+            Repo.one!(from c in MCP.Connection, where: c.id == ^grant.id, lock: "FOR UPDATE")
+
+            calls =
+              for {key, email} <- [{"old", old_email}, {"new", new_email}] do
+                task =
+                  Task.async(fn ->
+                    unboxed.(fn ->
+                      %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
+                      send(test, {key, backend})
+                      invite.(key, email)
+                    end)
+                  end)
+
+                assert_receive {^key, backend}, 5_000
+                await_blocked(backend)
+                task
+              end
+
+            demote = fn ->
+              unboxed.(fn ->
+                Accounts.set_user_admin(user_scope_fixture(actor), target.id, false)
+              end)
+            end
+
+            assert {:ok, %{roles: roles}} = demote |> Task.async() |> Task.await()
+            refute :admin in roles
+            {:ok, calls}
+          end)
+        end)
+
+      assert Task.await_many(calls) == [{:error, :forbidden}, {:error, :forbidden}]
+
+      refute unboxed.(fn ->
+               Repo.exists?(from i in UserInvitation, where: i.email == ^new_email)
+             end)
+    end
+
+    # Until another connection holds a lock the backend waits for
+    defp await_blocked(backend, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+      %{rows: [[blocked?]]} =
+        Repo.query!("SELECT cardinality(pg_blocking_pids($1)) > 0", [backend])
+
+      cond do
+        blocked? -> :ok
+        System.monotonic_time(:millisecond) > deadline -> flunk("The call does not wait")
+        true -> await_blocked(backend, deadline)
+      end
     end
 
     test "losing the admin role while the consent page is open" do
