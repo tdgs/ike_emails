@@ -187,7 +187,7 @@ defmodule IkeEmails.MCP.Tools do
       ),
       tool(
         "create_invitation",
-        "Admin only. Create a setup link for a new user. No email is sent. The link works once, expires in 24 hours and lets its holder set the password: show it only to the user you are helping. Inviting the same address again replaces the previous link. invalid_fields means the email is malformed or already has an account.",
+        "Admin only. Create a setup link for a new user. No email is sent. The link works once, expires in 24 hours and lets its holder set the password: show it only to the user you are helping. Inviting the same address again replaces the previous link. A retry with the same idempotency_key returns the same link. invalid_invitation means that link was used, replaced or expired: a new idempotency_key makes a new link. invalid_fields means the email is malformed or already has an account.",
         "admin:invite",
         %{"email" => %{@text | "maxLength" => 160}},
         ["email"],
