@@ -2,7 +2,7 @@ defmodule Mix.Tasks.User.Create do
   @shortdoc "Creates a user"
 
   @moduledoc """
-  Creates a user. There is no sign-up page: this is how people get an account.
+  Creates a user directly, without an admin invitation.
 
       mix user.create EMAIL
 

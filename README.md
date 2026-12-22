@@ -160,7 +160,7 @@ The standalone crawler and API continue to work.
 
 ## Users
 
-There is no sign-up page: users are created from the command line, with a password of
+There is no public sign-up page. Operators can create accounts with a password of
 at least 12 characters. The command asks for the password without showing it, so that it
 is not in the history of the shell:
 
@@ -170,6 +170,18 @@ In production, where there is no Mix, use the release, through Kamal (`-i` gives
 terminal it asks the password on):
 
     kamal app exec -i 'bin/ike_emails eval "IkeEmails.Release.create_user(~s(me@example.com))"'
+
+Existing and new accounts have the `user` role. To grant the first administrator
+the additional `admin` role, run one of these commands for an existing account:
+
+    mix run --no-start -e 'IkeEmails.Release.promote_admin("me@example.com")'
+    kamal app exec 'bin/ike_emails eval "IkeEmails.Release.promote_admin(~s(me@example.com))"'
+
+In **Admin → Create user**, enter an email and share the setup link privately.
+No email is sent. Anyone with the link can set the first password. It works once
+and expires in 24 hours. Entering the address again replaces an unused link.
+Once setup is complete, admins can grant or revoke `admin` for other accounts
+under **User roles**. This does not give access to another user's financial data.
 
 Ten wrong passwords for a user within 15 minutes refuse every login of that user, the
 right password too, until those 15 minutes are over (`IkeEmails.Accounts.LoginThrottle`).

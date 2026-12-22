@@ -1,7 +1,7 @@
 defmodule IkeEmailsWeb.UserAuth do
   @moduledoc """
   Who is logged in. The session holds the id of the user and when they logged in, and
-  every page that is not the login needs one: the user is in `current_scope` of the
+  authenticated pages need one: the user is in `current_scope` of the
   conn and of the socket.
 
   A session is good for 14 days from the login. The cookie is signed and the server
@@ -121,6 +121,14 @@ defmodule IkeEmailsWeb.UserAuth do
     else
       conn
     end
+  end
+
+  def require_admin(conn, _opts) do
+    if Scope.admin?(conn.assigns.current_scope), do: conn, else: deny_admin(conn)
+  end
+
+  def deny_admin(conn) do
+    conn |> put_flash(:error, "Admin access required.") |> redirect(to: ~p"/") |> halt()
   end
 
   defp maybe_store_return_to(%{method: "GET"} = conn) do

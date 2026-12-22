@@ -14,6 +14,9 @@ defmodule IkeEmails.Accounts.Scope do
   def for_user(%User{} = user), do: %__MODULE__{user: user}
   def for_user(nil), do: nil
 
+  def admin?(%__MODULE__{user: %User{roles: roles}}), do: :admin in roles
+  def admin?(_), do: false
+
   @doc """
   The id of the user of the scope.
   """

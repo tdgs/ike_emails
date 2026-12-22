@@ -41,6 +41,29 @@ window.addEventListener("phx:transaction-page", () => {
   document.getElementById("transaction-count")?.scrollIntoView({block: "start"})
 })
 
+if (document.getElementById("setup-landing")) {
+  const token = location.hash.slice(1)
+  history.replaceState(null, "", location.pathname)
+  const preview = document.getElementById("setup-preview")
+  if (preview) {
+    document.getElementById("setup-token").value = /^[A-Za-z0-9_-]{43}$/.test(token) ? token : ""
+    preview.requestSubmit()
+  }
+}
+
+document.getElementById("copy-setup-link")?.addEventListener("click", async () => {
+  const link = document.getElementById("setup-link")
+  const status = document.getElementById("copy-status")
+  try {
+    await navigator.clipboard.writeText(link.value)
+    status.textContent = "Copied."
+  } catch {
+    link.focus()
+    link.select()
+    status.textContent = "Copy the selected link manually."
+  }
+})
+
 // connect if there are any LiveViews on the page
 liveSocket.connect()
 

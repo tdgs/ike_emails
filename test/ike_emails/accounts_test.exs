@@ -6,6 +6,7 @@ defmodule IkeEmails.AccountsTest do
   alias IkeEmails.Accounts
   alias IkeEmails.Accounts.Scope
   alias IkeEmails.Accounts.User
+  alias IkeEmails.Accounts.UserInvitation
 
   @password "a long enough password"
 
@@ -19,6 +20,16 @@ defmodule IkeEmails.AccountsTest do
       refute user.hashed_password =~ @password
       assert %User{id: id} = Repo.get_by!(User, email: "me@example.com")
       assert id == user.id
+    end
+
+    test "always starts with just the user role even when given roles" do
+      for attrs <- [
+            %{email: "one@example.com", password: @password, roles: [:user, :admin]},
+            %{"email" => "two@example.com", "password" => @password, "roles" => ["user", "admin"]}
+          ] do
+        assert {:ok, %User{roles: [:user]} = user} = Accounts.register_user(attrs)
+        assert Accounts.get_user!(user.id).roles == [:user]
+      end
     end
 
     test "trims and downcases the email" do
@@ -122,6 +133,219 @@ defmodule IkeEmails.AccountsTest do
 
       assert {:error, changeset} = Repo.insert(changeset)
       assert %{email: ["has already been taken"]} = errors_on(changeset)
+    end
+  end
+
+  describe "promote_admin/1" do
+    test "normalizes the address and adds admin only once without changing the login" do
+      user = user_fixture(%{email: "me@example.com"})
+      refute Scope.admin?(user_scope_fixture(user))
+
+      for email <- ["  ME@Example.COM ", user.email] do
+        assert {:ok, %User{roles: [:user, :admin]} = admin} = Accounts.promote_admin(email)
+        assert admin.id == user.id
+        assert Scope.admin?(user_scope_fixture(admin))
+      end
+
+      assert %User{roles: [:user, :admin]} =
+               Accounts.get_user_by_email_and_password(user.email, valid_user_password())
+    end
+
+    test "does not create an account for an unknown email" do
+      assert {:error, :not_found} = Accounts.promote_admin("missing@example.com")
+      refute Repo.exists?(User)
+    end
+  end
+
+  defp admin_scope do
+    user = user_fixture()
+    {:ok, admin} = Accounts.promote_admin(user.email)
+    user_scope_fixture(admin)
+  end
+
+  describe "invitations" do
+    test "requires an admin even before validating the address" do
+      for scope <- [nil, user_scope_fixture()], email <- ["new@example.com", nil] do
+        assert {:error, :forbidden} = Accounts.invite_user(scope, email)
+      end
+
+      refute Repo.exists?(UserInvitation)
+    end
+
+    test "stores only the digest and lets the recipient preview without registering" do
+      scope = admin_scope()
+      earliest = DateTime.add(DateTime.utc_now(:second), 86_400, :second)
+
+      assert {:ok, %{email: "new@example.com", token: token, expires_at: expiry}} =
+               Accounts.invite_user(scope, " New@Example.COM ")
+
+      latest = DateTime.add(DateTime.utc_now(:second), 86_400, :second)
+      assert DateTime.compare(expiry, earliest) != :lt
+      assert DateTime.compare(expiry, latest) != :gt
+      assert {:ok, <<_::256>>} = Base.url_decode64(token, padding: false)
+
+      invitation = Repo.one!(UserInvitation)
+      assert invitation.email == "new@example.com"
+      assert invitation.token_hash == :crypto.hash(:sha256, token)
+      assert invitation.expires_at == expiry
+      refute token in Map.values(invitation)
+
+      for _ <- 1..2 do
+        assert {:ok, "new@example.com"} = Accounts.invitation_email(token)
+      end
+
+      refute Repo.get_by(User, email: invitation.email)
+      refute Accounts.get_user_by_email_and_password(invitation.email, @password)
+    end
+
+    test "reissuing for the same address replaces the old link" do
+      scope = admin_scope()
+      {:ok, first} = Accounts.invite_user(scope, "new@example.com")
+      {:ok, second} = Accounts.invite_user(scope, " NEW@example.com ")
+
+      assert Repo.aggregate(UserInvitation, :count) == 1
+      assert_invalid_invitation(first.token)
+      assert {:ok, "new@example.com"} = Accounts.invitation_email(second.token)
+    end
+
+    test "rejects a link expiring this second and unknown or malformed tokens" do
+      {:ok, invite} = Accounts.invite_user(admin_scope(), "new@example.com")
+      Repo.update_all(UserInvitation, set: [expires_at: DateTime.utc_now(:second)])
+
+      for token <- [invite.token, String.duplicate("x", 43), "", "short", nil, 1, %{}] do
+        assert_invalid_invitation(token)
+      end
+
+      refute Repo.get_by(User, email: invite.email)
+    end
+
+    test "allows password retries but not replay after registration" do
+      {:ok, %{token: token}} = Accounts.invite_user(admin_scope(), "new@example.com")
+
+      for password <- ["short", String.duplicate("é", 37), nil, %{}] do
+        assert {:error, changeset} = Accounts.accept_invitation(token, password)
+        assert %{password: [_ | _]} = errors_on(changeset)
+        assert {:ok, "new@example.com"} = Accounts.invitation_email(token)
+      end
+
+      assert {:ok, %User{email: "new@example.com", roles: [:user]}} =
+               Accounts.accept_invitation(token, @password)
+
+      refute Repo.exists?(UserInvitation)
+      assert_invalid_invitation(token)
+    end
+
+    test "cannot change the password of an account registered after the invitation" do
+      {:ok, invite} = Accounts.invite_user(admin_scope(), "new@example.com")
+
+      {:ok, user} =
+        Accounts.register_user(%{email: invite.email, password: valid_user_password()})
+
+      assert_invalid_invitation(invite.token)
+      refute Accounts.get_user_by_email_and_password(user.email, @password)
+      assert Accounts.get_user_by_email_and_password(user.email, valid_user_password()) == user
+    end
+
+    test "only one concurrent redemption sets the password" do
+      {:ok, invite} = Accounts.invite_user(admin_scope(), "new@example.com")
+
+      results =
+        [@password, valid_user_password()]
+        |> Task.async_stream(fn password ->
+          {Accounts.accept_invitation(invite.token, password), password}
+        end)
+        |> Enum.sort()
+
+      assert [
+               {:ok, {{:error, :invalid_invitation}, loser}},
+               {:ok, {{:ok, %User{id: id}}, winner}}
+             ] = results
+
+      assert %User{id: ^id} = Accounts.get_user_by_email_and_password(invite.email, winner)
+      refute Accounts.get_user_by_email_and_password(invite.email, loser)
+    end
+  end
+
+  defp assert_invalid_invitation(token) do
+    assert {:error, :invalid_invitation} = Accounts.invitation_email(token)
+    assert {:error, :invalid_invitation} = Accounts.accept_invitation(token, @password)
+  end
+
+  describe "set_user_admin/3" do
+    test "grant and revoke are idempotent and preserve the login" do
+      scope = admin_scope()
+      user = user_fixture()
+
+      for {enabled, roles} <- [{true, [:user, :admin]}, {false, [:user]}], _ <- 1..2 do
+        assert {:ok, %User{roles: ^roles}} = Accounts.set_user_admin(scope, user.id, enabled)
+        assert Accounts.get_user!(user.id).roles == roles
+      end
+
+      assert Accounts.get_user_by_email_and_password(user.email, valid_user_password()).id ==
+               user.id
+    end
+
+    test "rejects changes by non-admins, changes to oneself and unknown targets" do
+      admin = admin_scope()
+      regular = user_scope_fixture()
+      target = user_fixture()
+
+      for enabled <- [true, false] do
+        assert {:error, :self} = Accounts.set_user_admin(admin, admin.user.id, enabled)
+        assert {:error, :not_found} = Accounts.set_user_admin(admin, target.id + 1, enabled)
+
+        for scope <- [nil, regular] do
+          assert {:error, :forbidden} = Accounts.set_user_admin(scope, target.id, enabled)
+        end
+      end
+
+      assert Accounts.get_user!(admin.user.id).roles == [:user, :admin]
+      assert Accounts.get_user!(target.id).roles == [:user]
+    end
+
+    test "two admins cannot revoke each other with previously loaded scopes" do
+      first = admin_scope()
+      second = admin_scope()
+
+      results =
+        [{first, second.user.id}, {second, first.user.id}]
+        |> Task.async_stream(fn {scope, id} -> Accounts.set_user_admin(scope, id, false) end)
+        |> Enum.sort()
+
+      assert [{:ok, {:error, :forbidden}}, {:ok, {:ok, %User{roles: [:user]}}}] = results
+      assert Enum.sort(Repo.all(from u in User, select: u.roles)) == [[:user], [:user, :admin]]
+    end
+  end
+
+  describe "paginate_users/2" do
+    test "denies anonymous and regular callers" do
+      for scope <- [nil, user_scope_fixture()] do
+        assert {:error, :forbidden} = Accounts.paginate_users(scope, 1)
+      end
+    end
+
+    test "clamps pages and lists only established users' ids, emails and roles in email order" do
+      scope = admin_scope()
+      {:ok, _} = Accounts.invite_user(scope, "pending@example.com")
+      now = DateTime.utc_now(:second)
+
+      rows =
+        for n <- 59..10//-1 do
+          %{
+            email: "member#{n}@example.com",
+            hashed_password: scope.user.hashed_password,
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      {50, members} = Repo.insert_all(User, rows, returning: [:id, :email, :roles])
+      assert {:ok, %{page: 1, pages: 2, users: first}} = Accounts.paginate_users(scope, 0)
+      assert {:ok, %{page: 2, pages: 2, users: last}} = Accounts.paginate_users(scope, 99)
+
+      expected = Enum.sort_by(members, & &1.email)
+      assert first == Enum.map(expected, &Map.take(&1, [:id, :email, :roles]))
+      assert last == [Map.take(scope.user, [:id, :email, :roles])]
     end
   end
 
