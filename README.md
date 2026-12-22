@@ -209,6 +209,11 @@ if one fails the previous version keeps running. To deploy without a push:
 back to an older version, run `kamal rollback <version>` through
 `op run --environment "$OP_ENVIRONMENT" --`.
 
+Going back to a version without **Admin access** for assistants disconnects every
+assistant that was given it. Within 15 minutes it loses all its access, the ledger too,
+and its admin has to connect it again (see "Connect an assistant over MCP"). Other
+connections keep working.
+
 The server, the domain and the 1Password Environment are not in the repository. They come
 from these environment variables:
 
