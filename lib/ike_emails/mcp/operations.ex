@@ -6,17 +6,16 @@ defmodule IkeEmails.MCP.Operations do
   """
   import Ecto.Query
   alias IkeEmails.{Accounts, Accounts.Scope, Banking, Invoicing, MCP, MonthClose, Repo}
-  alias MCP.{Connection, Drafts, Event, Ledger, OAuth}
+  alias MCP.{Connection, Drafts, Event, Invitations, Ledger, OAuth}
   alias MonthClose.Proposal
 
   def call(principal, required, name, args, write?) do
     with %Connection{} = c <- Repo.one(OAuth.active(principal.id)),
-         true <-
-           c.user_id == principal.user_id and c.client_id == principal.client_id and
-             required -- c.scopes == [],
-         scope = Scope.for_user(Accounts.get_user!(c.user_id)) do
+         true <- c.user_id == principal.user_id and c.client_id == principal.client_id,
+         scope = Scope.for_user(Accounts.get_user!(c.user_id)),
+         true <- required -- OAuth.available(c.scopes, scope) == [] do
       if write? do
-        mutate(scope, c, name, args)
+        mutate(scope, c, required, name, args)
       else
         Repo.update_all(from(g in Connection, where: g.id == ^c.id),
           set: [last_used_at: MCP.now()]
@@ -32,7 +31,7 @@ defmodule IkeEmails.MCP.Operations do
     Ecto.StaleEntryError -> {:error, :stale_version}
   end
 
-  defp mutate(scope, c, name, args) do
+  defp mutate(scope, c, required, name, args) do
     key = Ledger.digest(Map.fetch!(args, "idempotency_key"))
     hash = Ledger.digest({name, args})
 
@@ -42,6 +41,7 @@ defmodule IkeEmails.MCP.Operations do
           # Serialize duplicate calls across sessions before reading the receipt.
           try do
             grant = Repo.one!(from g in OAuth.active(c.id), lock: "FOR UPDATE")
+            scope = recheck_admin(scope, grant, required)
 
             case Repo.get_by(Event, connection_id: grant.id, key_hash: key) do
               %Event{request_hash: ^hash, receipt: receipt} ->
@@ -81,6 +81,9 @@ defmodule IkeEmails.MCP.Operations do
       {:ok, receipt} when name == "prepare_invoice_upload" ->
         Drafts.ticket(c, receipt)
 
+      {:ok, receipt} when name == "create_invitation" ->
+        Invitations.ticket(c, args["idempotency_key"], receipt)
+
       {:ok, _} = ok ->
         ok
 
@@ -88,6 +91,22 @@ defmodule IkeEmails.MCP.Operations do
         code = error(reason)
         Repo.insert!(%Event{connection_id: c.id, operation: name, outcome: Atom.to_string(code)})
         {:error, code}
+    end
+  end
+
+  # The user may have lost the admin role during the wait for the grant. The lock
+  # holds off Accounts.set_user_admin/3 until the commit. It is taken after the grant,
+  # and set_user_admin/3 never locks a grant, so the two cannot deadlock.
+  defp recheck_admin(scope, grant, required) do
+    if Enum.any?(required, &String.starts_with?(&1, "admin:")) do
+      user = Repo.one!(from u in Accounts.User, where: u.id == ^grant.user_id, lock: "FOR SHARE")
+      scope = Scope.for_user(user)
+
+      if required -- OAuth.available(grant.scopes, scope) == [],
+        do: scope,
+        else: Repo.rollback(:forbidden)
+    else
+      scope
     end
   end
 
@@ -100,6 +119,9 @@ defmodule IkeEmails.MCP.Operations do
   defp edit(_scope, c, "prepare_invoice_upload", p) do
     Drafts.prepare(c, p["filename"], p["fields"])
   end
+
+  defp edit(scope, c, "create_invitation", p),
+    do: Invitations.create(scope, c, p["idempotency_key"], p["email"])
 
   defp edit(scope, _c, name, %{"draft_id" => id} = p) do
     with {:ok, d} <- Drafts.lock(scope, id, p["version"]) do

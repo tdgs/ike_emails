@@ -209,6 +209,11 @@ if one fails the previous version keeps running. To deploy without a push:
 back to an older version, run `kamal rollback <version>` through
 `op run --environment "$OP_ENVIRONMENT" --`.
 
+Going back to a version without **Admin access** for assistants disconnects every
+assistant that was given it. Within 15 minutes it loses all its access, the ledger too,
+and its admin has to connect it again (see "Connect an assistant over MCP"). Other
+connections keep working.
+
 The server, the domain and the 1Password Environment are not in the repository. They come
 from these environment variables:
 
@@ -328,13 +333,21 @@ For Claude Code, use the HTTP transport and sign in.
 
 Check the account and callback in the browser. The client supplies its own
 display name. Approve only a connection you started. Read only is selected by
-default. Each higher level includes the tools of the previous level.
+default. Each higher level includes the tools of the previous level. Admins
+also see a separate **Admin access** choice, which is off by default.
 
 | Permission | What it adds | Tools |
 | --- | --- | --- |
 | Read only (`ledger:read`) | Search transactions and invoices, reconcile totals, find candidates, check month progress, statement availability and stored bank sync status | `search_transactions`, `transaction_totals`, `get_transaction`, `search_invoices`, `get_invoice`, `find_matching_invoices`, `get_month_summary`, `list_proposals`, `list_statements`, `get_bank_sync_status` |
 | Prepare for review (`ledger:prepare`) | Stage PDFs and suggest matches or exemptions for review in Invoices and the monthly reconciliation page | `prepare_invoice_upload`, `list_invoice_drafts`, `update_invoice_draft`, `propose_invoice_match`, `propose_no_invoice` |
 | Direct editing (`ledger:write`) | Save invoices, edit fields, reconcile payments and decide proposals without another confirmation. Requires the account password on the IkeEmails consent page | `finalize_invoice_draft`, `update_invoice`, `attach_invoice`, `detach_invoice`, `mark_no_invoice`, `clear_no_invoice`, `approve_proposal`, `reject_proposal` |
+| View users and invites (`admin:read`, admins only) | List every user’s email and roles, and the pending invitations | `list_users`, `list_pending_invitations` |
+| Invite users (`admin:invite`, admins only) | Create one-use setup links, which the assistant and its provider can see. Requires the account password on the IkeEmails consent page | `create_invitation` |
+
+The admin role is checked on every call: a user who loses it keeps the ledger
+tools, and the admin tools return `forbidden`. To add admin access to an
+existing connection, reconnect and choose it. Granting or revoking the admin
+role is only possible in the browser.
 
 A first request to try is “Show me the missing invoices for October 2026,
 grouped by supplier. Suggest possible matches and leave uncertain ones open.”

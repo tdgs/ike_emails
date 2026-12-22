@@ -37,6 +37,19 @@ defmodule IkeEmailsWeb.ConsentHTML do
               {Phoenix.HTML.Form.options_for_select(@levels, @form[:level].value)}
             </select>
           </label>
+          <label :if={@admin_levels != []} class="block text-sm font-medium">
+            Admin access
+            <select
+              id="mcp-admin-level"
+              name={@form[:admin].name}
+              class="mt-1 w-full rounded-lg border border-base-300 bg-base-100 px-3 py-2"
+            >
+              {Phoenix.HTML.Form.options_for_select(
+                [{"No admin access", ""} | @admin_levels],
+                @form[:admin].value
+              )}
+            </select>
+          </label>
           <p id="mcp-duration" class="text-sm text-base-content/70">
             <%= if @renewable do %>
               This assistant can renew access for up to 90 days. Access ends after 30 days without renewal.
@@ -57,13 +70,26 @@ defmodule IkeEmailsWeb.ConsentHTML do
               <strong>Direct editing</strong>
               also lets it save and edit invoices, reconcile payments and decide proposals without further approval.
             </li>
+            <li :if={@admin_levels != []}>
+              <strong>View users and invites</strong>
+              shares the email and roles of every user, and the pending invites, with the assistant.
+            </li>
+            <li :if={length(@admin_levels) > 1}>
+              <strong>Invite users</strong>
+              also lets it create setup links. The assistant and its provider can see each link.
+            </li>
           </ul>
           <.input
-            :if={length(@levels) > 2}
+            :if={length(@levels) > 2 or length(@admin_levels) > 1}
             type="password"
             field={@form[:password]}
             autocomplete="current-password"
-            label="IkeEmails password (required for direct editing only)"
+            label={
+              if(length(@admin_levels) > 1,
+                do: "IkeEmails password (required for direct editing or inviting users)",
+                else: "IkeEmails password (required for direct editing only)"
+              )
+            }
           />
           <p class="text-sm text-base-content/70">
             You can revoke access in Settings. Signing out leaves this connection active.

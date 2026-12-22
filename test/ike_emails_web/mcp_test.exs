@@ -1,16 +1,23 @@
 defmodule IkeEmailsWeb.MCPTest do
   use IkeEmailsWeb.ConnCase, async: false
   alias AttestoMCP.Server
+  alias IkeEmails.Accounts
+  alias IkeEmails.Accounts.UserInvitation
   alias IkeEmails.MCP
   alias IkeEmails.MCP.Monitoring
+  alias IkeEmails.Repo
+  import Ecto.Query, only: [from: 2]
+  import ExUnit.CaptureLog
   import IkeEmails.Fixtures
   import IkeEmails.SpanCollector
+  require Logger
 
   @origin "https://www.example.com"
   @resource @origin <> "/mcp"
   @redirect "http://localhost:34123/callback"
   @claude "https://claude.ai/api/mcp/auth_callback"
   @scopes "ledger:read ledger:prepare ledger:write offline_access"
+  @admin_scopes "ledger:read ledger:prepare ledger:write admin:read admin:invite offline_access"
 
   setup do
     # Each test has its own sandbox, but the per-IP limiter spans tests.
@@ -84,20 +91,26 @@ defmodule IkeEmailsWeb.MCPTest do
     {conn, view, id, verifier}
   end
 
+  defp allow(conn, view, params) do
+    conn
+    |> recycle()
+    |> https()
+    |> put_req_header("origin", @origin)
+    |> post(
+      @origin <> "/oauth/consent",
+      Map.merge(%{"view" => view, "decision" => "allow"}, params)
+    )
+  end
+
   defp code_params(user, level, opts \\ []) do
     redirect = Keyword.get(opts, :redirect, @redirect)
     {conn, view, id, verifier} = consent_request(user, opts)
 
     conn =
-      conn
-      |> recycle()
-      |> https()
-      |> put_req_header("origin", @origin)
-      |> post(@origin <> "/oauth/consent", %{
-        "view" => view,
+      allow(conn, view, %{
         "level" => level,
-        "decision" => "allow",
-        "password" => valid_user_password()
+        "admin" => Keyword.get(opts, :admin, ""),
+        "password" => Keyword.get(opts, :password, valid_user_password())
       })
 
     conn = conn |> recycle() |> https() |> get(@origin <> redirected_to(conn))
@@ -144,7 +157,9 @@ defmodule IkeEmailsWeb.MCPTest do
       |> get(@origin <> "/.well-known/oauth-protected-resource/mcp")
       |> json_response(200)
 
-    assert Enum.sort(scopes) == ~w(ledger:prepare ledger:read ledger:write)
+    assert Enum.sort(scopes) ==
+             ~w(admin:invite admin:read ledger:prepare ledger:read ledger:write)
+
     Enum.join(scopes, " ")
   end
 
@@ -331,6 +346,463 @@ defmodule IkeEmailsWeb.MCPTest do
   defp grant(scope, level) do
     {_, %{"access_token" => token}} = tokens(scope.user, "ledger:" <> level)
     token
+  end
+
+  defp admin_scope do
+    {:ok, admin} = Accounts.promote_admin(user_fixture().email)
+    user_scope_fixture(admin)
+  end
+
+  defp admin_tokens(scope, admin, opts \\ []) do
+    tokens(scope.user, "ledger:read", [scope: @admin_scopes, admin: admin] ++ opts)
+  end
+
+  defp admin_grant(scope, admin) do
+    {_, %{"access_token" => token}} = admin_tokens(scope, admin)
+    token
+  end
+
+  defp setup_token(%{"setup_url" => url}) do
+    prefix = @origin <> "/setup#"
+    assert String.starts_with?(url, prefix)
+    String.replace_prefix(url, prefix, "")
+  end
+
+  describe "admin tools" do
+    test "are offered to admins only, and a forged choice creates no connection" do
+      {conn, _, _, _} = consent_request(admin_scope().user, scope: @admin_scopes)
+      page = LazyHTML.from_document(html_response(conn, 200))
+
+      assert LazyHTML.attribute(LazyHTML.query(page, "#mcp-admin-level option"), "value") ==
+               ["", "admin:read", "admin:invite"]
+
+      assert LazyHTML.attribute(
+               LazyHTML.query(page, "#mcp-admin-level option[selected]"),
+               "value"
+             ) == [""]
+
+      text = LazyHTML.text(LazyHTML.query(page, "#mcp-consent"))
+      assert text =~ "shares the email and roles of every user"
+      assert text =~ "also lets it create setup links"
+      assert text =~ "required for direct editing or inviting users"
+
+      regular = user_scope_fixture()
+      {conn, view, _, _} = consent_request(regular.user, scope: @admin_scopes)
+      page = LazyHTML.from_document(html_response(conn, 200))
+      refute Enum.any?(LazyHTML.query(page, "#mcp-admin-level"))
+      text = LazyHTML.text(LazyHTML.query(page, "#mcp-consent"))
+      refute text =~ "View users and invites"
+      refute text =~ "Invite users"
+      assert text =~ "required for direct editing only"
+
+      forged = allow(conn, view, %{"level" => "ledger:read", "admin" => "admin:read"})
+      assert text_response(forged, 400) =~ "Restart the connection"
+      assert MCP.connections(regular) == []
+    end
+
+    test "a regular user can still connect a client that asks for every scope" do
+      scope = user_scope_fixture()
+      token = admin_grant(scope, "")
+      assert length(tools(token)) == 10
+      assert [%{scopes: ["ledger:read", "offline_access"]}] = MCP.connections(scope)
+    end
+
+    test "each admin scope needs the scopes below it" do
+      %{"client_id" => id} = register(@redirect) |> json_response(201)
+      {:ok, client} = MCP.OAuth.client(id)
+
+      for scopes <- [["admin:read"], ["ledger:read", "admin:invite"]] do
+        assert {:error, :invalid_scope} = MCP.OAuth.authorize(client, scopes)
+      end
+
+      scopes = ["ledger:read", "admin:read"]
+      assert {:ok, ^scopes} = MCP.OAuth.authorize(client, scopes)
+    end
+
+    test "a client registered for the whole ledger before the admin scopes can ask for them" do
+      ledger = ~w(ledger:read ledger:prepare ledger:write)
+
+      {id, token} =
+        tokens(admin_scope().user, "ledger:read",
+          registration: %{scope: Enum.join(ledger, " ")},
+          scope: discovered_scopes(),
+          admin: "admin:read"
+        )
+
+      assert {:ok, %{scopes: ^ledger}} = MCP.OAuth.client(id)
+      assert token["scope"] == "ledger:read admin:read"
+      {access, _next} = rotate(id, token["refresh_token"])
+      assert "list_users" in tools(access)
+    end
+
+    test "a client registered for less than the whole ledger cannot ask for admin scopes" do
+      user = admin_scope().user
+
+      for registered <- ["ledger:read", "ledger:read ledger:prepare"] do
+        %{"client_id" => id} = register(@redirect, %{scope: registered}) |> json_response(201)
+        {conn, _} = authorize(user, id, @redirect, "ledger:read admin:read")
+        assert %{"error" => "invalid_scope"} = query(conn)
+      end
+    end
+
+    test "are off unless the admin chooses them" do
+      names = tools(admin_grant(admin_scope(), ""))
+      assert length(names) == 10
+
+      for name <- ~w(list_users list_pending_invitations create_invitation) do
+        refute name in names
+      end
+    end
+
+    test "viewing lists users and invitations without their secrets", %{conn: conn} do
+      import Phoenix.LiveViewTest
+      scope = admin_scope()
+      user = user_fixture()
+      {:ok, _} = Accounts.invite_user(scope, "new@example.com")
+      ledger = tools(admin_grant(scope, ""))
+      [%{id: ledger_id}] = MCP.connections(scope)
+      token = admin_grant(scope, "admin:read")
+
+      assert Enum.sort(tools(token) -- ledger) == ["list_pending_invitations", "list_users"]
+      assert %{"users" => users, "page" => 1, "pages" => 1} = call(token, "list_users", %{})
+      assert %{"id" => user.id, "email" => user.email, "roles" => ["user"]} in users
+
+      assert %{"invitations" => [%{"email" => "new@example.com"} = invitation]} =
+               call(token, "list_pending_invitations", %{})
+
+      assert Enum.sort(Map.keys(invitation)) == ["email", "expires_at", "id"]
+
+      c = Enum.find(MCP.connections(scope), &(&1.id != ledger_id))
+      {:ok, view, _} = conn |> log_in_user(scope.user) |> live("/settings")
+      assert has_element?(view, "#connections-#{c.id}", "Read only · View users and invites")
+    end
+
+    test "viewing does not allow inviting even after protocol authorization" do
+      scope = admin_scope()
+      admin_grant(scope, "admin:read")
+      [connection] = MCP.connections(scope)
+
+      assert {:error, :forbidden} =
+               MCP.Operations.call(
+                 %{id: connection.id, user_id: scope.user.id, client_id: connection.client_id},
+                 MCP.OAuth.required("admin:invite"),
+                 "create_invitation",
+                 %{"email" => "new@example.com", "idempotency_key" => "invite-1"},
+                 true
+               )
+
+      refute Repo.exists?(UserInvitation)
+    end
+
+    test "inviting returns one working link for a key, and takes no token from the client" do
+      token = admin_grant(admin_scope(), "admin:invite")
+      assert length(tools(token)) == 13
+      args = %{email: " New@Example.COM ", idempotency_key: "invite-1"}
+
+      assert %{"error" => %{"code" => _}} =
+               rpc(token, "tools/call", %{
+                 "name" => "create_invitation",
+                 "arguments" => Map.put(args, :token, String.duplicate("x", 43))
+               })
+               |> json_response(200)
+
+      refute Repo.exists?(UserInvitation)
+
+      assert %{"email" => "new@example.com", "expires_at" => _} =
+               result = edit(token, "create_invitation", args)
+
+      assert {:ok, "new@example.com"} = Accounts.invitation_email(setup_token(result))
+      assert ^result = edit(token, "create_invitation", args)
+      assert Repo.aggregate(UserInvitation, :count) == 1
+
+      assert %{"error" => "key_reused"} =
+               edit(token, "create_invitation", %{args | email: "other@example.com"})
+
+      assert Repo.aggregate(UserInvitation, :count) == 1
+    end
+
+    test "the same key gives each connection its own link" do
+      scope = admin_scope()
+      args = %{email: "new@example.com", idempotency_key: "invite-1"}
+
+      [first, second] =
+        for _ <- 1..2 do
+          setup_token(edit(admin_grant(scope, "admin:invite"), "create_invitation", args))
+        end
+
+      refute first == second
+    end
+
+    test "the link depends on the secret of the server" do
+      config = Application.fetch_env!(:ike_emails, IkeEmailsWeb.Endpoint)
+      configure = &IkeEmailsWeb.Endpoint.config_change([{IkeEmailsWeb.Endpoint, &1}], [])
+      on_exit(fn -> configure.(config) end)
+
+      token = admin_grant(admin_scope(), "admin:invite")
+      args = %{email: "new@example.com", idempotency_key: "invite-1"}
+      result = edit(token, "create_invitation", args)
+
+      configure.(Keyword.put(config, :secret_key_base, String.duplicate("x", 64)))
+      assert %{"error" => "invalid_invitation"} = edit(token, "create_invitation", args)
+
+      configure.(config)
+      assert ^result = edit(token, "create_invitation", args)
+    end
+
+    test "the receipt and the traces hold neither the link nor the address" do
+      collect_spans(%{})
+      token = admin_grant(admin_scope(), "admin:invite")
+      result = edit(token, "create_invitation", %{email: "private@example.com"})
+      secrets = [setup_token(result), "private@example.com"]
+
+      event = Repo.one!(MCP.Event)
+      assert event.path == "/admin"
+      for secret <- secrets, do: refute(inspect(event, limit: :infinity) =~ secret)
+      assert_private(await_spans(2), secrets)
+    end
+
+    test "the log holds neither the link nor the address at any level" do
+      level = Logger.level()
+
+      on_exit(fn ->
+        Logger.configure(level: level)
+        Logger.delete_module_level(Ecto.Adapters.SQL)
+      end)
+
+      token = admin_grant(admin_scope(), "admin:invite")
+      Logger.configure(level: :debug)
+      # Ecto logs the query params, with the address, at debug. Production logs from info.
+      Logger.put_module_level(Ecto.Adapters.SQL, :info)
+
+      {result, log} =
+        with_log([level: :debug], fn ->
+          Logger.debug("debug-is-captured")
+          Logger.info("info-is-captured")
+          edit(token, "create_invitation", %{email: "private@example.com"})
+        end)
+
+      assert log =~ "debug-is-captured"
+      assert log =~ "info-is-captured"
+      for secret <- [setup_token(result), "private@example.com"], do: refute(log =~ secret)
+    end
+
+    test "a retry does not return a replaced or an accepted link" do
+      token = admin_grant(admin_scope(), "admin:invite")
+      invite = &edit(token, "create_invitation", %{email: "new@example.com", idempotency_key: &1})
+      first = setup_token(invite.("first"))
+      second = setup_token(invite.("second"))
+      refute first == second
+      assert %{"error" => "invalid_invitation"} = invite.("first")
+
+      assert {:ok, _} = Accounts.accept_invitation(second, "a long enough password")
+      collect_spans(%{})
+      assert %{"error" => "invalid_invitation"} = invite.("second")
+      [_, tool] = await_spans(2)
+      assert tool.attributes["mcp.error_code"] == "invalid_invitation"
+      refute Repo.exists?(UserInvitation)
+    end
+
+    test "malformed and registered addresses are refused" do
+      token = admin_grant(admin_scope(), "admin:invite")
+
+      for email <- ["no-at-sign", user_fixture().email] do
+        assert %{"error" => "invalid_fields"} = edit(token, "create_invitation", %{email: email})
+      end
+
+      refute Repo.exists?(UserInvitation)
+    end
+
+    test "losing the admin role stops the admin tools but not the ledger or renewal" do
+      scope = admin_scope()
+
+      {client, %{"access_token" => token, "refresh_token" => refresh}} =
+        admin_tokens(scope, "admin:invite")
+
+      assert %{"users" => _} = call(token, "list_users", %{})
+      used = %{email: "invited@example.com", idempotency_key: "used"}
+      assert %{"setup_url" => _} = edit(token, "create_invitation", used)
+      {:ok, _} = Accounts.set_user_admin(admin_scope(), scope.user.id, false)
+      {renewed, _} = rotate(client, refresh)
+
+      for access <- [token, renewed] do
+        assert %{"error" => "forbidden"} = call(access, "list_users", %{})
+        assert %{"error" => "forbidden"} = call(access, "list_pending_invitations", %{})
+
+        assert %{"error" => "forbidden"} =
+                 edit(access, "create_invitation", %{email: "new@example.com"})
+
+        # The receipt of the used key must not lead back to the link.
+        assert %{"error" => "forbidden"} = edit(access, "create_invitation", used)
+        assert %{"running" => false} = call(access, "get_bank_sync_status", %{})
+      end
+
+      assert [%{email: "invited@example.com"}] = Repo.all(UserInvitation)
+    end
+
+    test "losing the admin role while an invitation or its retry waits for the grant" do
+      # The locks need connections of their own, so these rows are committed.
+      unboxed = &Ecto.Adapters.SQL.Sandbox.unboxed_run(Repo, &1)
+      client_id = "race-#{Ecto.UUID.generate()}"
+      emails = for name <- ~w(actor target old new), do: "#{name}-#{client_id}@example.com"
+      [actor_email, target_email, old_email, new_email] = emails
+
+      on_exit(fn ->
+        unboxed.(fn ->
+          Repo.delete_all(from i in UserInvitation, where: i.email in ^emails)
+          Repo.delete_all(from u in Accounts.User, where: u.email in ^emails)
+          Repo.delete_all(from c in MCP.Client, where: c.id == ^client_id)
+        end)
+      end)
+
+      required = MCP.OAuth.required("admin:invite")
+
+      {actor, target, grant} =
+        unboxed.(fn ->
+          [actor, target] =
+            for email <- [actor_email, target_email] do
+              user_fixture(%{email: email})
+              {:ok, admin} = Accounts.promote_admin(email)
+              admin
+            end
+
+          Repo.insert!(%MCP.Client{
+            id: client_id,
+            name: "Race",
+            redirect_uris: [@redirect],
+            scopes: required
+          })
+
+          {actor, target, MCP.OAuth.connect(target.id, client_id, required)}
+        end)
+
+      invite = fn key, email ->
+        MCP.Operations.call(
+          %{id: grant.id, user_id: target.id, client_id: client_id},
+          required,
+          "create_invitation",
+          %{"idempotency_key" => key, "email" => email},
+          true
+        )
+      end
+
+      assert {:ok, %{"setup_url" => _}} = unboxed.(fn -> invite.("old", old_email) end)
+      test = self()
+
+      {:ok, calls} =
+        unboxed.(fn ->
+          Repo.transact(fn ->
+            Repo.one!(from c in MCP.Connection, where: c.id == ^grant.id, lock: "FOR UPDATE")
+
+            calls =
+              for {key, email} <- [{"old", old_email}, {"new", new_email}] do
+                task =
+                  Task.async(fn ->
+                    unboxed.(fn ->
+                      %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
+                      send(test, {key, backend})
+                      invite.(key, email)
+                    end)
+                  end)
+
+                assert_receive {^key, backend}, 5_000
+                await_blocked(backend)
+                task
+              end
+
+            demote = fn ->
+              unboxed.(fn ->
+                Accounts.set_user_admin(user_scope_fixture(actor), target.id, false)
+              end)
+            end
+
+            assert {:ok, %{roles: roles}} = demote |> Task.async() |> Task.await()
+            refute :admin in roles
+            {:ok, calls}
+          end)
+        end)
+
+      assert Task.await_many(calls) == [{:error, :forbidden}, {:error, :forbidden}]
+
+      refute unboxed.(fn ->
+               Repo.exists?(from i in UserInvitation, where: i.email == ^new_email)
+             end)
+    end
+
+    # Until another connection holds a lock the backend waits for
+    defp await_blocked(backend, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+      %{rows: [[blocked?]]} =
+        Repo.query!("SELECT cardinality(pg_blocking_pids($1)) > 0", [backend])
+
+      cond do
+        blocked? -> :ok
+        System.monotonic_time(:millisecond) > deadline -> flunk("The call does not wait")
+        true -> await_blocked(backend, deadline)
+      end
+    end
+
+    test "losing the admin role while the consent page is open" do
+      scope = admin_scope()
+      {conn, view, _, _} = consent_request(scope.user, scope: @admin_scopes)
+      {:ok, _} = Accounts.set_user_admin(admin_scope(), scope.user.id, false)
+
+      conn = allow(conn, view, %{"level" => "ledger:read", "admin" => "admin:read"})
+      assert text_response(conn, 400) =~ "Restart the connection"
+      assert MCP.connections(scope) == []
+    end
+
+    test "losing the admin role before approving ledger access asks once more" do
+      scope = admin_scope()
+      {conn, view, _, _} = consent_request(scope.user, scope: @admin_scopes)
+      {:ok, _} = Accounts.set_user_admin(admin_scope(), scope.user.id, false)
+
+      assert_asked_once_more(conn, view, scope, [])
+    end
+
+    test "gaining the admin role before approving ledger access asks once more" do
+      scope = user_scope_fixture()
+      {conn, view, _, _} = consent_request(scope.user, scope: @admin_scopes)
+      {:ok, _} = Accounts.promote_admin(scope.user.email)
+
+      assert_asked_once_more(conn, view, scope, ["", "admin:read", "admin:invite"])
+    end
+
+    defp assert_asked_once_more(conn, view, scope, admin_options) do
+      choice = %{"level" => "ledger:read", "admin" => ""}
+      conn = conn |> allow(view, choice) |> follow()
+      assert %{"view" => next} = query(conn)
+      assert next != view
+      assert MCP.connections(scope) == []
+
+      conn = follow(conn)
+      page = LazyHTML.from_document(html_response(conn, 200))
+
+      assert LazyHTML.attribute(LazyHTML.query(page, "#mcp-admin-level option"), "value") ==
+               admin_options
+
+      conn = conn |> allow(next, choice) |> follow()
+      assert %{"code" => _} = query(conn)
+      assert [%{scopes: ["ledger:read", "offline_access"]}] = MCP.connections(scope)
+    end
+
+    defp follow(conn), do: conn |> recycle() |> https() |> get(@origin <> redirected_to(conn))
+
+    test "inviting needs the password and viewing does not" do
+      scope = admin_scope()
+      {conn, view, _, _} = consent_request(scope.user, scope: @admin_scopes)
+
+      failed =
+        allow(conn, view, %{
+          "level" => "ledger:read",
+          "admin" => "admin:invite",
+          "password" => "invalid"
+        })
+
+      assert query(failed) == %{"view" => view}
+      assert MCP.connections(scope) == []
+
+      {_, %{"access_token" => token}} = admin_tokens(scope, "admin:read", password: "")
+      assert "list_users" in tools(token)
+    end
   end
 
   defp upload(ticket, pdf) do
@@ -1159,6 +1631,24 @@ defmodule IkeEmailsWeb.MCPTest do
     assert [^redirect, _] = String.split(redirected_to(result), "?", parts: 2)
     assert %{"error" => "access_denied", "state" => "abc"} = query(result)
     assert MCP.connections(s) == []
+  end
+
+  test "a decision stored in the old session format is denied and creates no connection" do
+    scope = user_scope_fixture()
+    {conn, view, _, _} = consent_request(scope.user)
+    allowed = allow(conn, view, %{"level" => "ledger:read"})
+    %{"resume" => resume} = query(allowed)
+
+    result =
+      allowed
+      |> recycle()
+      |> https()
+      |> init_test_session(oauth_decision: {resume, "ledger:read"})
+      |> get(@origin <> redirected_to(allowed))
+
+    assert [@redirect, _] = String.split(redirected_to(result), "?", parts: 2)
+    assert %{"error" => "access_denied", "state" => "abc"} = query(result)
+    assert MCP.connections(scope) == []
   end
 
   test "a revoked refresh family invalidates access and in-flight upload tickets" do

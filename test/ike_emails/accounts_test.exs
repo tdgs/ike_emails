@@ -172,6 +172,18 @@ defmodule IkeEmails.AccountsTest do
       refute Repo.exists?(UserInvitation)
     end
 
+    test "rejects an address with a control character" do
+      scope = admin_scope()
+
+      for char <- ["\0", "\e", "\x7F"],
+          email <- ["ne#{char}w@example.com", "new@exam#{char}ple.com"] do
+        assert {:error, changeset} = Accounts.invite_user(scope, email)
+        assert %{email: ["must have the @ sign and no spaces"]} = errors_on(changeset)
+      end
+
+      refute Repo.exists?(UserInvitation)
+    end
+
     test "stores only the digest and lets the recipient preview without registering" do
       scope = admin_scope()
       earliest = DateTime.add(DateTime.utc_now(:second), 86_400, :second)
@@ -196,6 +208,18 @@ defmodule IkeEmails.AccountsTest do
 
       refute Repo.get_by(User, email: invitation.email)
       refute Accounts.get_user_by_email_and_password(invitation.email, @password)
+    end
+
+    test "stores the digest of a token supplied by the server, which can be redeemed" do
+      token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+      assert {:ok, %{token: ^token}} =
+               Accounts.invite_user(admin_scope(), "new@example.com", token)
+
+      assert Repo.one!(UserInvitation).token_hash == :crypto.hash(:sha256, token)
+
+      assert {:ok, %User{email: "new@example.com"}} =
+               Accounts.accept_invitation(token, @password)
     end
 
     test "reissuing for the same address replaces the old link" do

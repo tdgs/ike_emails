@@ -11,7 +11,7 @@ defmodule IkeEmailsWeb.ConsentController do
 
       choice =
         case get_session(conn, :oauth_decision) do
-          {^resume, level} when is_binary(resume) -> level
+          {^resume, selected} when is_binary(resume) and is_list(selected) -> selected
           _ -> nil
         end
 
@@ -20,33 +20,28 @@ defmodule IkeEmailsWeb.ConsentController do
          subject: subject(conn),
          auth_time: get_session(conn, :logged_in_at),
          choice: choice,
-         requested: request.scope
+         requested: OAuth.available(request.scope, conn.assigns.current_scope)
        }}
     end
   end
 
   defp subject(conn), do: "user_" <> Integer.to_string(conn.assigns.current_scope.user.id)
 
-  def narrow(_, %{choice: nil}, scopes, _), do: {:ok, scopes}
+  def narrow(_, %{choice: nil, requested: requested}, _, _), do: {:ok, requested}
 
-  def narrow(_, %{choice: choice}, scopes, _) do
-    case Enum.find_index(OAuth.scopes(), &(&1 == choice)) do
-      nil ->
-        {:error, :invalid_scope}
-
-      index ->
-        selected = Enum.take(OAuth.scopes(), index + 1)
-
-        if selected -- scopes == [],
-          do: {:ok, selected ++ Enum.filter(scopes, &(&1 == "offline_access"))},
-          else: {:error, :invalid_scope}
-    end
+  def narrow(_, %{choice: choice, requested: requested}, _, _) do
+    if choice -- requested == [],
+      do: {:ok, choice ++ Enum.filter(requested, &(&1 == "offline_access"))},
+      else: {:error, :invalid_scope}
   end
 
   def consent(conn, request, identity) do
     # Attesto binds the decision to the full request shown in the browser.
     # Only the matching signed session decision may narrow that request.
-    case Interaction.consent_decision(conn, %{request | scope: identity.requested}, identity) do
+    # Both reading and parking use it, or approving again would never match.
+    shown = %{request | scope: identity.requested}
+
+    case Interaction.consent_decision(conn, shown, identity) do
       :allow when not is_nil(identity.choice) ->
         grant =
           OAuth.connect(conn.assigns.current_scope.user.id, request.client_id, request.scope)
@@ -54,7 +49,7 @@ defmodule IkeEmailsWeb.ConsentController do
         {:consented, %{identity | subject: "mcp_" <> grant.id}}
 
       nil ->
-        with {:ok, id} <- Interaction.park(conn, request, subject: identity.subject) do
+        with {:ok, id} <- Interaction.park(conn, shown, subject: identity.subject) do
           view = Interaction.view_token(conn, id)
           {:halt, redirect(conn, to: ~p"/oauth/consent?view=#{view}")}
         else
@@ -69,7 +64,7 @@ defmodule IkeEmailsWeb.ConsentController do
   def show(conn, params) do
     with {:ok, pending} <- Interaction.pending(conn, params["view"], subject: subject(conn)),
          {:ok, client} <- OAuth.client(pending.client_id) do
-      levels = Enum.take_while(OAuth.levels(), fn {_, s} -> s in pending.request.scope end)
+      scopes = OAuth.available(pending.request.scope, conn.assigns.current_scope)
 
       conn
       # Keep the view token out of Referer without turning the form POST's Origin into null.
@@ -77,10 +72,16 @@ defmodule IkeEmailsWeb.ConsentController do
       |> put_resp_header("cache-control", "no-store")
       |> render(:show,
         client: client,
-        levels: levels,
+        levels: Enum.take_while(OAuth.levels(), fn {_, s} -> s in scopes end),
+        admin_levels: Enum.take_while(OAuth.admin_levels(), fn {_, s} -> s in scopes end),
         renewable: OAuth.renewable?(client, pending.request.scope),
         redirect_uri: pending.request.redirect_uri,
-        form: Phoenix.Component.to_form(%{"view" => params["view"], "level" => "ledger:read"})
+        form:
+          Phoenix.Component.to_form(%{
+            "view" => params["view"],
+            "level" => "ledger:read",
+            "admin" => ""
+          })
       )
     else
       _ -> invalid(conn)
@@ -89,15 +90,17 @@ defmodule IkeEmailsWeb.ConsentController do
 
   def create(conn, %{"decision" => decision, "view" => view} = params)
       when decision in ["allow", "deny"] do
-    user = conn.assigns.current_scope.user
-    level = params["level"]
+    scope = conn.assigns.current_scope
+    selected = if decision == "allow", do: OAuth.select(params["level"], params["admin"])
 
     with {:ok, pending} <- Interaction.pending(conn, view, subject: subject(conn)),
          true <-
-           decision == "deny" or (level in OAuth.scopes() and level in pending.request.scope),
+           decision == "deny" or
+             (is_list(selected) and
+                selected -- OAuth.available(pending.request.scope, scope) == []),
          :ok <-
-           if(decision == "allow" and level == "ledger:write",
-             do: Accounts.check_password(user, params["password"]),
+           if(decision == "allow" and OAuth.password_required?(selected),
+             do: Accounts.check_password(scope.user, params["password"]),
              else: :ok
            ),
          :ok <-
@@ -108,7 +111,7 @@ defmodule IkeEmailsWeb.ConsentController do
              subject(conn)
            ) do
       conn
-      |> put_session(:oauth_decision, {pending.resume_id, level})
+      |> put_session(:oauth_decision, {pending.resume_id, selected})
       |> redirect(to: ~p"/oauth/authorize?resume=#{pending.resume_id}")
     else
       {:error, reason} when reason in [:invalid_password, :locked] ->

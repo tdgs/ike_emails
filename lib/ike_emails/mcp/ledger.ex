@@ -1,7 +1,7 @@
 defmodule IkeEmails.MCP.Ledger do
   @moduledoc "Bounded queries, public projections and edit preconditions for stored records."
   import Ecto.Query
-  alias IkeEmails.{Accounts.Scope, Banking, Invoicing, Money, MCP, Repo, Statements}
+  alias IkeEmails.{Accounts, Accounts.Scope, Banking, Invoicing, Money, MCP, Repo, Statements}
   alias Banking.TransactionFilter
   alias IkeEmails.MonthClose.Proposal
 
@@ -109,6 +109,13 @@ defmodule IkeEmails.MCP.Ledger do
 
   def read(scope, _, "list_invoice_drafts", p) do
     paged(MCP.Drafts.list(scope, page(p)), page(p), &MCP.Drafts.info/1)
+  end
+
+  def read(scope, _, "list_users", p), do: Accounts.paginate_users(scope, page(p))
+
+  def read(scope, _, "list_pending_invitations", _) do
+    with {:ok, invitations} <- Accounts.list_pending_invitations(scope),
+         do: {:ok, %{invitations: invitations}}
   end
 
   defp month(scope, "get_month_summary", date, _) do
