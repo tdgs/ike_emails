@@ -71,6 +71,14 @@ defmodule IkeEmailsWeb.SessionControllerTest do
       refute get_session(conn, "stale")
     end
 
+    test "refuses an email with a NUL byte", %{conn: conn, user: user} do
+      conn = post(conn, ~p"/login", login_params(user.email <> "\0", valid_user_password()))
+
+      assert html_response(conn, 200)
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) == "Invalid email or password."
+      refute get_session(conn, :user_id)
+    end
+
     test "refuses a wrong password", %{conn: conn, user: user} do
       conn = post(conn, ~p"/login", login_params(user.email, "not the password"))
 

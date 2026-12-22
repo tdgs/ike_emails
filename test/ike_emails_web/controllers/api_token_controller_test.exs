@@ -73,6 +73,13 @@ defmodule IkeEmailsWeb.ApiTokenControllerTest do
     assert json_response(conn, 401) == %{"errors" => %{"detail" => "Unauthorized"}}
   end
 
+  test "refuses an email with a NUL byte the same way", %{conn: conn, user: user} do
+    conn =
+      post_token(conn, %{"email" => user.email <> "\0", "password" => valid_user_password()})
+
+    assert json_response(conn, 401) == %{"errors" => %{"detail" => "Unauthorized"}}
+  end
+
   test "refuses a request without the email or the password", %{conn: conn, user: user} do
     assert conn |> post_token(%{"email" => user.email}) |> json_response(401)
 

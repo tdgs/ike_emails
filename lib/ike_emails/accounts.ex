@@ -192,7 +192,10 @@ defmodule IkeEmails.Accounts do
   """
   def get_user_by_email_and_password(email, password)
       when is_binary(email) and is_binary(password) do
-    user = Repo.get_by(User, email: email |> String.trim() |> String.downcase())
+    # Postgres refuses a NUL byte in a text parameter, and no email of a user has one
+    user =
+      if not String.contains?(email, "\0"),
+        do: Repo.get_by(User, email: email |> String.trim() |> String.downcase())
 
     cond do
       # The time of a check is spent all the same, so that the answer does not tell
