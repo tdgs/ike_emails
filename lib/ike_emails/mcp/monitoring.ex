@@ -204,7 +204,7 @@ defmodule IkeEmails.MCP.Monitoring do
   @codes ~w(rate_limited storage_unavailable failed forbidden not_found stale_version
             key_reused invalid_fields duplicate_invoice invalid_month invalid_filters
             upload_required browser_required reason_required conflict invalid_proposal
-            invalid_candidate has_invoices stale_proposal)a
+            invalid_candidate has_invoices stale_proposal invalid_invitation)a
 
   # Attesto sees both branches as successful deliveries of a tool result.
   def result({:ok, _} = result) do

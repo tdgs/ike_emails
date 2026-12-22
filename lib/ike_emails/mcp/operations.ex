@@ -6,15 +6,14 @@ defmodule IkeEmails.MCP.Operations do
   """
   import Ecto.Query
   alias IkeEmails.{Accounts, Accounts.Scope, Banking, Invoicing, MCP, MonthClose, Repo}
-  alias MCP.{Connection, Drafts, Event, Ledger, OAuth}
+  alias MCP.{Connection, Drafts, Event, Invitations, Ledger, OAuth}
   alias MonthClose.Proposal
 
   def call(principal, required, name, args, write?) do
     with %Connection{} = c <- Repo.one(OAuth.active(principal.id)),
-         true <-
-           c.user_id == principal.user_id and c.client_id == principal.client_id and
-             required -- c.scopes == [],
-         scope = Scope.for_user(Accounts.get_user!(c.user_id)) do
+         true <- c.user_id == principal.user_id and c.client_id == principal.client_id,
+         scope = Scope.for_user(Accounts.get_user!(c.user_id)),
+         true <- required -- OAuth.available(c.scopes, scope) == [] do
       if write? do
         mutate(scope, c, name, args)
       else
@@ -81,6 +80,9 @@ defmodule IkeEmails.MCP.Operations do
       {:ok, receipt} when name == "prepare_invoice_upload" ->
         Drafts.ticket(c, receipt)
 
+      {:ok, receipt} when name == "create_invitation" ->
+        Invitations.ticket(c, args["idempotency_key"], receipt)
+
       {:ok, _} = ok ->
         ok
 
@@ -100,6 +102,9 @@ defmodule IkeEmails.MCP.Operations do
   defp edit(_scope, c, "prepare_invoice_upload", p) do
     Drafts.prepare(c, p["filename"], p["fields"])
   end
+
+  defp edit(scope, c, "create_invitation", p),
+    do: Invitations.create(scope, c, p["idempotency_key"], p["email"])
 
   defp edit(scope, _c, name, %{"draft_id" => id} = p) do
     with {:ok, d} <- Drafts.lock(scope, id, p["version"]) do

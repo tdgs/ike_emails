@@ -2,6 +2,7 @@ defmodule IkeEmails.MCP.OAuth do
   @moduledoc "Public native and hosted clients. Each authorization has a distinct, revocable token subject."
   import Ecto.Query
   alias IkeEmails.{Repo, MCP}
+  alias IkeEmails.Accounts.Scope
   alias IkeEmails.MCP.{Client, Connection}
   alias IkeEmailsWeb.ConsentController
 
@@ -9,7 +10,10 @@ defmodule IkeEmails.MCP.OAuth do
   @grant_ttl 90 * 86400
   @claude_callback "https://claude.ai/api/mcp/auth_callback"
 
-  def scopes, do: ~w(ledger:read ledger:prepare ledger:write)
+  @ledger ~w(ledger:read ledger:prepare ledger:write)
+  @admin ~w(admin:read admin:invite)
+
+  def scopes, do: @ledger ++ @admin
 
   def levels,
     do: [
@@ -18,8 +22,41 @@ defmodule IkeEmails.MCP.OAuth do
       {"Direct editing", "ledger:write"}
     ]
 
-  def level(scopes),
-    do: Enum.find_value(Enum.reverse(levels()), fn {title, s} -> if s in scopes, do: title end)
+  def admin_levels,
+    do: [{"View users and invites", "admin:read"}, {"Invite users", "admin:invite"}]
+
+  # Shown in Settings, for example "Read only · Invite users"
+  def level(scopes) do
+    [levels(), admin_levels()]
+    |> Enum.map(fn ladder ->
+      Enum.find_value(Enum.reverse(ladder), fn {title, s} -> if s in scopes, do: title end)
+    end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  @doc "Every scope a tool of this level needs. Each connection has ledger:read."
+  def required("admin:" <> _ = scope), do: ["ledger:read" | up_to(@admin, scope)]
+  def required(scope), do: up_to(@ledger, scope)
+
+  @doc "The scopes of the choices on the consent page, or nil when one was not offered."
+  def select(level, admin) do
+    ledger = up_to(@ledger, level)
+    extra = up_to(@admin, admin)
+    if ledger != [] and (extra != [] or admin in [nil, ""]), do: ledger ++ extra
+  end
+
+  @doc "Leaves out the admin scopes unless the user is an admin now."
+  def available(scopes, scope), do: if(Scope.admin?(scope), do: scopes, else: scopes -- @admin)
+
+  def password_required?(scopes), do: Enum.any?(~w(ledger:write admin:invite), &(&1 in scopes))
+
+  defp up_to(ladder, scope) do
+    case Enum.find_index(ladder, &(&1 == scope)) do
+      nil -> []
+      index -> Enum.take(ladder, index + 1)
+    end
+  end
 
   def options do
     [
@@ -148,8 +185,10 @@ defmodule IkeEmails.MCP.OAuth do
   end
 
   defp cumulative_scopes?(selected) do
-    levels = Enum.filter(scopes(), &(&1 in selected))
-    levels != [] and levels == Enum.take(scopes(), length(levels))
+    "ledger:read" in selected and
+      Enum.all?([@ledger, @admin], fn ladder ->
+        List.starts_with?(ladder, Enum.filter(ladder, &(&1 in selected)))
+      end)
   end
 
   # MCP clients can request refresh at registration without adding an OAuth scope.

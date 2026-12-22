@@ -198,6 +198,18 @@ defmodule IkeEmails.AccountsTest do
       refute Accounts.get_user_by_email_and_password(invitation.email, @password)
     end
 
+    test "stores the digest of a token supplied by the server, which can be redeemed" do
+      token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+      assert {:ok, %{token: ^token}} =
+               Accounts.invite_user(admin_scope(), "new@example.com", token)
+
+      assert Repo.one!(UserInvitation).token_hash == :crypto.hash(:sha256, token)
+
+      assert {:ok, %User{email: "new@example.com"}} =
+               Accounts.accept_invitation(token, @password)
+    end
+
     test "reissuing for the same address replaces the old link" do
       scope = admin_scope()
       {:ok, first} = Accounts.invite_user(scope, "new@example.com")

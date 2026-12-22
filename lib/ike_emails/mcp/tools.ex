@@ -164,7 +164,35 @@ defmodule IkeEmails.MCP.Tools do
         "Apply a local proposal using its proposal version. Elorus imports require the browser.",
         @decision
       ),
-      write("reject_proposal", "Reject a pending proposal using its proposal version.", @decision)
+      write(
+        "reject_proposal",
+        "Reject a pending proposal using its proposal version.",
+        @decision
+      ),
+      tool(
+        "list_users",
+        "Admin only. Accounts with their roles, by email, 50 per page.",
+        "admin:read",
+        %{"page" => @page},
+        [],
+        false
+      ),
+      tool(
+        "list_pending_invitations",
+        "Admin only. Unused invitations that have not expired, with their expiry. Setup links cannot be read again.",
+        "admin:read",
+        %{},
+        [],
+        false
+      ),
+      tool(
+        "create_invitation",
+        "Admin only. Create a setup link for a new user. No email is sent. The link works once, expires in 24 hours and lets its holder set the password: show it only to the user you are helping. Inviting the same address again replaces the previous link. invalid_fields means the email is malformed or already has an account.",
+        "admin:invite",
+        %{"email" => %{@text | "maxLength" => 160}},
+        ["email"],
+        true
+      )
     ]
   end
 
@@ -190,7 +218,7 @@ defmodule IkeEmails.MCP.Tools do
         {props, required}
       end
 
-    scopes = Enum.take_while(IkeEmails.MCP.OAuth.scopes(), &(&1 != scope)) ++ [scope]
+    scopes = IkeEmails.MCP.OAuth.required(scope)
 
     {name,
      %{
@@ -204,7 +232,7 @@ defmodule IkeEmails.MCP.Tools do
        },
        annotations: %{
          "readOnlyHint" => not write?,
-         "destructiveHint" => scope == "ledger:write",
+         "destructiveHint" => scope in ["ledger:write", "admin:invite"],
          "openWorldHint" => false,
          "idempotentHint" => true
        },

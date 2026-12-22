@@ -23,12 +23,13 @@ defmodule IkeEmails.Accounts do
     %User{} |> User.registration_changeset(attrs) |> Repo.insert()
   end
 
-  def invite_user(scope, email) do
+  # The token must be unguessable: never take it from a request.
+  def invite_user(scope, email, token \\ random_token()) do
     if Scope.admin?(scope) do
       changeset = User.invitation_changeset(%{email: if(is_binary(email), do: email)})
 
       if changeset.valid? do
-        issue_invitation(Ecto.Changeset.get_field(changeset, :email))
+        issue_invitation(Ecto.Changeset.get_field(changeset, :email), token)
       else
         {:error, %{changeset | action: :validate}}
       end
@@ -37,8 +38,9 @@ defmodule IkeEmails.Accounts do
     end
   end
 
-  defp issue_invitation(email) do
-    token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+  defp random_token, do: Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+  defp issue_invitation(email, token) do
     expires_at = DateTime.add(DateTime.utc_now(:second), 86_400, :second)
 
     Repo.insert!(
