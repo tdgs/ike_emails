@@ -7,8 +7,10 @@ defmodule IkeEmailsWeb.MCPTest do
   alias IkeEmails.MCP.Monitoring
   alias IkeEmails.Repo
   import Ecto.Query, only: [from: 2]
+  import ExUnit.CaptureLog
   import IkeEmails.Fixtures
   import IkeEmails.SpanCollector
+  require Logger
 
   @origin "https://www.example.com"
   @resource @origin <> "/mcp"
@@ -475,6 +477,23 @@ defmodule IkeEmailsWeb.MCPTest do
       assert has_element?(view, "#connections-#{c.id}", "Read only · View users and invites")
     end
 
+    test "viewing does not allow inviting even after protocol authorization" do
+      scope = admin_scope()
+      admin_grant(scope, "admin:read")
+      [connection] = MCP.connections(scope)
+
+      assert {:error, :forbidden} =
+               MCP.Operations.call(
+                 %{id: connection.id, user_id: scope.user.id, client_id: connection.client_id},
+                 MCP.OAuth.required("admin:invite"),
+                 "create_invitation",
+                 %{"email" => "new@example.com", "idempotency_key" => "invite-1"},
+                 true
+               )
+
+      refute Repo.exists?(UserInvitation)
+    end
+
     test "inviting returns one working link for a key, and takes no token from the client" do
       token = admin_grant(admin_scope(), "admin:invite")
       assert length(tools(token)) == 13
@@ -502,6 +521,34 @@ defmodule IkeEmailsWeb.MCPTest do
       assert Repo.aggregate(UserInvitation, :count) == 1
     end
 
+    test "the same key gives each connection its own link" do
+      scope = admin_scope()
+      args = %{email: "new@example.com", idempotency_key: "invite-1"}
+
+      [first, second] =
+        for _ <- 1..2 do
+          setup_token(edit(admin_grant(scope, "admin:invite"), "create_invitation", args))
+        end
+
+      refute first == second
+    end
+
+    test "the link depends on the secret of the server" do
+      config = Application.fetch_env!(:ike_emails, IkeEmailsWeb.Endpoint)
+      configure = &IkeEmailsWeb.Endpoint.config_change([{IkeEmailsWeb.Endpoint, &1}], [])
+      on_exit(fn -> configure.(config) end)
+
+      token = admin_grant(admin_scope(), "admin:invite")
+      args = %{email: "new@example.com", idempotency_key: "invite-1"}
+      result = edit(token, "create_invitation", args)
+
+      configure.(Keyword.put(config, :secret_key_base, String.duplicate("x", 64)))
+      assert %{"error" => "invalid_invitation"} = edit(token, "create_invitation", args)
+
+      configure.(config)
+      assert ^result = edit(token, "create_invitation", args)
+    end
+
     test "the receipt and the traces hold neither the link nor the address" do
       collect_spans(%{})
       token = admin_grant(admin_scope(), "admin:invite")
@@ -512,6 +559,31 @@ defmodule IkeEmailsWeb.MCPTest do
       assert event.path == "/admin"
       for secret <- secrets, do: refute(inspect(event, limit: :infinity) =~ secret)
       assert_private(await_spans(2), secrets)
+    end
+
+    test "the log holds neither the link nor the address at any level" do
+      level = Logger.level()
+
+      on_exit(fn ->
+        Logger.configure(level: level)
+        Logger.delete_module_level(Ecto.Adapters.SQL)
+      end)
+
+      token = admin_grant(admin_scope(), "admin:invite")
+      Logger.configure(level: :debug)
+      # Ecto logs the query params, with the address, at debug. Production logs from info.
+      Logger.put_module_level(Ecto.Adapters.SQL, :info)
+
+      {result, log} =
+        with_log([level: :debug], fn ->
+          Logger.debug("debug-is-captured")
+          Logger.info("info-is-captured")
+          edit(token, "create_invitation", %{email: "private@example.com"})
+        end)
+
+      assert log =~ "debug-is-captured"
+      assert log =~ "info-is-captured"
+      for secret <- [setup_token(result), "private@example.com"], do: refute(log =~ secret)
     end
 
     test "a retry does not return a replaced or an accepted link" do
@@ -547,6 +619,8 @@ defmodule IkeEmailsWeb.MCPTest do
         admin_tokens(scope, "admin:invite")
 
       assert %{"users" => _} = call(token, "list_users", %{})
+      used = %{email: "invited@example.com", idempotency_key: "used"}
+      assert %{"setup_url" => _} = edit(token, "create_invitation", used)
       {:ok, _} = Accounts.set_user_admin(admin_scope(), scope.user.id, false)
       {renewed, _} = rotate(client, refresh)
 
@@ -557,10 +631,12 @@ defmodule IkeEmailsWeb.MCPTest do
         assert %{"error" => "forbidden"} =
                  edit(access, "create_invitation", %{email: "new@example.com"})
 
+        # The receipt of the used key must not lead back to the link.
+        assert %{"error" => "forbidden"} = edit(access, "create_invitation", used)
         assert %{"running" => false} = call(access, "get_bank_sync_status", %{})
       end
 
-      refute Repo.exists?(UserInvitation)
+      assert [%{email: "invited@example.com"}] = Repo.all(UserInvitation)
     end
 
     test "losing the admin role while an invitation or its retry waits for the grant" do
