@@ -42,7 +42,13 @@ defmodule IkeEmailsWeb.Layouts do
         <.link navigate={~p"/"} class="flex items-center gap-2 font-semibold tracking-tight">
           <.icon name="hero-document-check" class="size-5 text-primary" /> IkeEmails
         </.link>
-        <nav class="order-last flex w-full flex-wrap items-center justify-between text-xs sm:justify-start sm:gap-1 sm:text-sm lg:order-none lg:flex-1">
+        <nav class={[
+          "order-last w-full items-center text-xs sm:flex sm:flex-wrap sm:justify-start sm:gap-1 sm:text-sm lg:order-none lg:flex-1",
+          if(IkeEmails.Accounts.Scope.admin?(@current_scope),
+            do: "grid grid-cols-3 text-center lg:[&>a]:px-2",
+            else: "flex flex-wrap justify-between"
+          )
+        ]}>
           <%= if @current_scope do %>
             <.nav_link navigate={~p"/"} active={@active == :reconciliation} id="nav-reconciliation">
               Reconciliation
@@ -62,6 +68,14 @@ defmodule IkeEmailsWeb.Layouts do
             </.nav_link>
             <.nav_link navigate={~p"/settings"} active={@active == :settings} id="nav-settings">
               Settings
+            </.nav_link>
+            <.nav_link
+              :if={IkeEmails.Accounts.Scope.admin?(@current_scope)}
+              href={~p"/admin"}
+              active={@active == :admin}
+              id="nav-admin"
+            >
+              Admin
             </.nav_link>
           <% end %>
         </nav>
@@ -96,7 +110,8 @@ defmodule IkeEmailsWeb.Layouts do
     """
   end
 
-  attr :navigate, :string, required: true
+  attr :navigate, :string, default: nil
+  attr :href, :string, default: nil
   attr :active, :boolean, default: false
   attr :id, :string, required: true
   slot :inner_block, required: true
@@ -105,6 +120,7 @@ defmodule IkeEmailsWeb.Layouts do
     ~H"""
     <.link
       navigate={@navigate}
+      href={@href}
       id={@id}
       aria-current={@active && "page"}
       class={[

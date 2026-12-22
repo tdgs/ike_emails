@@ -51,6 +51,28 @@ defmodule IkeEmailsWeb.Router do
     get "/login", SessionController, :new
   end
 
+  defp private_page(conn, _opts) do
+    conn
+    |> put_resp_header("cache-control", "no-store")
+    |> put_resp_header("referrer-policy", "strict-origin")
+  end
+
+  scope "/admin", IkeEmailsWeb do
+    pipe_through [:browser, :private_page, :require_authenticated_user, :require_admin]
+
+    get "/", AdminController, :new
+    post "/users", AdminController, :create
+    post "/users/:id/admin", AdminController, :set_admin
+  end
+
+  scope "/", IkeEmailsWeb do
+    pipe_through [:browser, :private_page]
+
+    get "/setup", SetupController, :new
+    post "/setup/preview", SetupController, :preview
+    post "/setup", SetupController, :create
+  end
+
   scope "/", IkeEmailsWeb do
     pipe_through :browser
 

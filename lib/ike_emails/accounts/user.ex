@@ -7,6 +7,7 @@ defmodule IkeEmails.Accounts.User do
 
   schema "users" do
     field :email, :string
+    field :roles, {:array, Ecto.Enum}, values: [:user, :admin], default: [:user]
     field :password, :string, virtual: true, redact: true
     field :hashed_password, :string, redact: true
 
@@ -21,6 +22,10 @@ defmodule IkeEmails.Accounts.User do
     |> cast(attrs, [:email, :password])
     |> validate_email()
     |> validate_password()
+  end
+
+  def invitation_changeset(attrs) do
+    %__MODULE__{} |> cast(attrs, [:email]) |> validate_email()
   end
 
   defp validate_email(changeset) do

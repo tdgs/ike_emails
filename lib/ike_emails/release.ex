@@ -14,8 +14,8 @@ defmodule IkeEmails.Release do
   end
 
   @doc """
-  Creates a user. There is no sign-up page, so this is how users are made in
-  production, where there is no Mix. It asks for the password at the terminal, without
+  Creates a user directly in production, without an admin invitation.
+  It asks for the password at the terminal, without
   showing it, so that it is not in the history of the shell or the output of Kamal:
 
       kamal app exec -i 'bin/ike_emails eval "IkeEmails.Release.create_user(~s(me@example.com))"'
@@ -45,6 +45,28 @@ defmodule IkeEmails.Release do
       {:error, changeset} ->
         IO.puts(
           "Could not create the user: #{inspect(Ecto.Changeset.traverse_errors(changeset, &IkeEmailsWeb.CoreComponents.translate_error/1))}"
+        )
+
+        System.halt(1)
+    end
+  end
+
+  @doc "Grants admin access to an existing account."
+  def promote_admin(email) do
+    load_app()
+
+    {:ok, result, _apps} =
+      Ecto.Migrator.with_repo(IkeEmails.Repo, fn _repo ->
+        IkeEmails.Accounts.promote_admin(email)
+      end)
+
+    case result do
+      {:ok, user} ->
+        IO.puts("Admin access granted to #{user.email}.")
+
+      {:error, reason} ->
+        IO.puts(
+          if reason == :not_found, do: "User not found.", else: "Could not grant admin access."
         )
 
         System.halt(1)
